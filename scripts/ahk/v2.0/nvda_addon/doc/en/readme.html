@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Concept Sphere Tools 3.1.1</title></head>
+<body>
+<h1>Concept Sphere Tools 3.1.1</h1>
+<p>This package combines Alt+Tab Title Once with MiniTray speech support.</p>
+<h2>Changes in 3.1.1</h2>
+<p>MiniTray restores now speak the window title without the focused-control or
+privacy-status text that version 3.1.0 allowed through. The Alt+Tab component
+is unchanged. This update works with MiniTray 2.57; no AHK recompile is needed.</p>
+<h2>Installation</h2>
+<ol>
+<li>Open ConceptSphereTools-3.1.1.nvda-addon and accept NVDA's installation prompt.
+It updates the existing ConceptSphereTools add-on; this version contains only
+the two features described below.</li>
+<li>In NVDA's add-on manager, enable <strong>Concept Sphere Tools</strong>.
+An update can retain the previous version's disabled state.</li>
+<li>Disable or remove the separate <strong>Alt+Tab Title Once</strong> add-on,
+then restart NVDA. This prevents two copies from filtering the same title.</li>
+</ol>
+<p>MiniTray's Speak and QuietPlugin options must both be enabled. No MiniTray
+shortcut or configuration file is changed by this add-on.</p>
+<h2>Included behavior</h2>
+<ul>
+<li><strong>Alt+Tab:</strong> keep the existing exact duplicate-title filter.
+The reviewed Alt+Tab component is included unchanged.</li>
+<li><strong>Hide:</strong> speak the MiniTray result, such as “v2.0 - File Explorer hidden”,
+without reading private MT control messages.</li>
+<li><strong>Tray menu:</strong> announce the first selected item directly, such as
+“Restore”, suppress the opening dialog/list chatter, and allow ordinary NVDA
+selection announcements when navigating with Up and Down.</li>
+<li><strong>Restore:</strong> hide the internal focus-bridge dialog from speech,
+announce only the real window title once, and suppress native focus/status
+chatter during that restore transition. This includes an Edge “Using microphone”
+status packet delivered during the transition. The policy expires after
+1.5 seconds, or immediately when you press another key or speech moves to a
+different foreground window. Restore-all keeps the “all windows restored”
+prefix supplied by MiniTray. No browser permission or audio-volume setting is changed.</li>
+<li><strong>Interruption:</strong> new keyboard input cancels pending MiniTray
+speech work. Temporary quiet and browser-mode guards expire or are released.</li>
+</ul>
+<h2>MiniTray shortcuts</h2>
+<p>The reviewed source defaults are Shift+Escape to hide, Control+L to restore
+one window, and Control+Shift+L to restore all windows. MiniTray permits saved
+overrides. Open MiniTray with Control+Alt+5 and use Options, Keyboard shortcuts
+to read the actual assignments. This add-on does not bind those shortcuts.</p>
+<h2>Scope</h2>
+<p>The earlier windows_ui_enhancements plugin's general startup, Alt+F4,
+Explorer/PowerShell app modules, desktop, shutdown, and background-window policies
+are not included. MiniTray callbacks validate the target window and process.
+The add-on does not write configuration files, contact the network, or move
+Windows keyboard focus.</p>
+<h2>Validation</h2>
+<p>47 automated tests passed in a simulated NVDA environment on Linux.
+They cover MiniTray's current protocol, malformed and unknown private messages,
+hide/menu/restore sequences, title-only restore, combined/separate/early Edge
+status packets, ordinary speech outside restore, slow activation, interruption, temporary
+setting cleanup, Alt+Tab integration, and unload/startup-failure cleanup.
+Python syntax and archive structure were also checked.</p>
+<p>Actual NVDA 2026.2 operation and dual-SAPI audio have not been tested here.
+After installation, test Shift+Escape, opening and navigating the tray menu,
+restoring one/all windows, and Alt+Tab. If MT control codes are still read,
+confirm that Concept Sphere Tools is enabled and NVDA has restarted.</p>
+<h2>Compatibility and source</h2>
+<p>Minimum NVDA API: 2024.4. Target API: 2026.2. The API compatibility field is
+not a claim that a Windows/NVDA audio test was performed.</p>
+<p>All runtime Python source is included under
+globalPlugins/conceptSphereTools inside this add-on archive. The original
+ConceptSphere and MiniTray files in Dropbox are unchanged.</p>
+</body></html>

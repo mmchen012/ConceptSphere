@@ -3,7 +3,7 @@
 #NoTrayIcon                     ; icon appears only while windows are hidden
 
 ; =============================================================================
-;  MiniTray.ahk  -  v2.56 (shortcut learning compile fix)
+;  MiniTray.ahk  -  v2.59 (Teams pairing and tray group actions)
 ;
 ;  Merged window manager: rule-driven auto-sizing (was WindowSizer v1.1) plus
 ;  hide-to-tray (was MiniTrayUtil). One process, one WinEvent dispatcher, one
@@ -27,7 +27,7 @@
 ;    Kept in the user profile, not beside the exe: under Program Files only
 ;    an elevated instance could write it. A MiniTray.ini found beside the
 ;    script is migrated once, then renamed .migrated so it cannot shadow.
-;    [__MiniTray__]     SoundMode=Beep|Wav|None, BeepFreq, BeepDur, WavPath,
+;    [__MiniTray__]     SoundMode=Beep|Wav|None, BeepFreq, BeepDur, BeepVolume (0..100), WavPath,
 ;                       HideIconWhenEmpty=0|1 (default 0 - see BuildTrayMenu),
 ;                       Speak=0|1, ConfirmCloseAll=0|1, AutoApply=0|1,
 ;                       QuietPlugin=0|1 (default 1; needs the minitrayQuiet
@@ -57,6 +57,7 @@ SetTitleMatchMode 2
 ;     tooltip/accessibility name and the
 ;     tooltip is the only text a screen reader announces on the icon. ---------
 global APP_NAME  := "MiniTray"
+global APP_VERSION := "2.59"
 global INI_DIR   := A_AppData "\" APP_NAME          ; per-user, always writable
 global INI_FILE  := INI_DIR "\MiniTray.ini"
 global OLD_INI   := A_ScriptDir "\MiniTray.ini"     ; pre-move location, migrated once
@@ -116,6 +117,7 @@ global EV_FOREGROUND    := 0x0003
 global EV_MOVESIZEEND   := 0x000B
 global EV_MINIMIZESTART := 0x0016
 global EV_NAMECHANGE    := 0x800C
+global EV_SHOW          := 0x8002
 
 ; Private message posted by the NVDA plugin after the explicit app/title
 ; announcement reaches the end of the speech queue. Only then do we put the
@@ -134,6 +136,7 @@ global g_Stamp    := ""         ; INI mtime|size, to know when to reparse
 global g_Cfg      := Map()      ; parsed [__MiniTray__]
 global g_WindowShortcuts := Map() ; active, normalized action -> shortcut
 global g_ShortcutLearning := 0     ; one owned, bounded keyboard capture
+global g_TeamsPairBusy := false
 global g_Hidden   := []         ; [{hwnd, pid, proc, title, how}] oldest first
 global g_PendingRestores := Map() ; hwnd -> explicit restore request awaiting owner recovery
 global g_PendingRestoreTimerActive := false
@@ -191,7 +194,7 @@ global g_LVHidden := 0
 ;  STARTUP
 ; =============================================================================
 InitDebugLog()
-DebugLog("Starting MiniTray: pid=" ProcessExist() " compiled=" (A_IsCompiled ? "yes" : "no")
+DebugLog("Starting MiniTray: version=" APP_VERSION " pid=" ProcessExist() " compiled=" (A_IsCompiled ? "yes" : "no")
     " elevated=" (A_IsAdmin ? "yes" : "no") " script=" A_ScriptFullPath
     " args=" (A_Args.Length ? Join(A_Args, " | ") : "(none)"), "INFO")
 MigrateIniLocation()
@@ -716,24 +719,74 @@ IsShowArg(a) {
 ; =============================================================================
 ; v1 recomputed the sound config from the INI on every single beep. Config is
 ; now parsed once in LoadConfig().
+; Volume is encoded in MiniTray's PCM samples. Windows/NVDA volume is untouched.
+CreateBeepWave(frequency, duration, volume) {
+    rate := 96000
+    frequency := Max(37, Min(32767, frequency + 0))
+    duration := Max(1, Min(5000, duration + 0))
+    volume := Max(0, Min(100, volume + 0))
+    samples := Max(1, Round(rate * duration / 1000))
+    bytes := samples * 2
+    wave := Buffer(44 + bytes, 0)
+    StrPut("RIFF", wave.Ptr, 5, "CP0")
+    NumPut("UInt", bytes + 36, wave, 4)
+    StrPut("WAVE", wave.Ptr + 8, 5, "CP0")
+    StrPut("fmt ", wave.Ptr + 12, 5, "CP0")
+    NumPut("UInt", 16, wave, 16)
+    NumPut("UShort", 1, wave, 20)
+    NumPut("UShort", 1, wave, 22)
+    NumPut("UInt", rate, wave, 24)
+    NumPut("UInt", rate * 2, wave, 28)
+    NumPut("UShort", 2, wave, 32)
+    NumPut("UShort", 16, wave, 34)
+    StrPut("data", wave.Ptr + 36, 5, "CP0")
+    NumPut("UInt", bytes, wave, 40)
+    amplitude := 32767 * volume / 100
+    fade := Max(1, Min(Round(rate * 0.002), Floor(samples / 2)))
+    loop samples {
+        envelope := Min(1, (A_Index - 1) / fade, (samples - A_Index) / fade)
+        value := Round(amplitude * envelope * Sin(6.283185307179586 * frequency * (A_Index - 1) / rate))
+        NumPut("Short", value, wave, 44 + (A_Index - 1) * 2)
+    }
+    return wave
+}
+
+PlayConfiguredBeep(frequency, duration) {
+    global g_Cfg
+    static wave := 0, lastSpec := ""
+    volume := Max(0, Min(100, g_Cfg.Get("BeepVolume", "100") + 0))
+    ; Stop our previous async memory playback before replacing its buffer.
+    DllCall("winmm\PlaySoundW", "Ptr", 0, "Ptr", 0, "UInt", 0)
+    if !volume
+        return
+    spec := frequency "|" duration "|" volume
+    if (!IsObject(wave) || spec != lastSpec) {
+        wave := CreateBeepWave(frequency, duration, volume)
+        lastSpec := spec
+    }
+    ; SND_ASYNC | SND_MEMORY | SND_NODEFAULT. Retain wave for the full playback.
+    if !DllCall("winmm\PlaySoundW", "Ptr", wave.Ptr, "Ptr", 0, "UInt", 0x7)
+        DebugLog("MiniTray beep playback failed", "WARN")
+}
+
 Feedback() {
     global g_Cfg
     mode := StrLower(g_Cfg.Get("SoundMode", "Wav"))
     if (mode = "none")
         return
     if (mode = "beep") {
-        SoundBeep g_Cfg.Get("BeepFreq", 400), g_Cfg.Get("BeepDur", 40)
+        PlayConfiguredBeep(g_Cfg.Get("BeepFreq", 400), g_Cfg.Get("BeepDur", 40))
         return
     }
     wav := g_Cfg.Get("WavPath", "")
     if (wav != "" && FileExist(wav))
         SoundPlay(wav)                              ; non-blocking
     else
-        SoundBeep g_Cfg.Get("BeepFreq", 400), g_Cfg.Get("BeepDur", 40)
+        PlayConfiguredBeep(g_Cfg.Get("BeepFreq", 400), g_Cfg.Get("BeepDur", 40))
 }
 
 Nope() {
-    SoundBeep 750, 150
+    PlayConfiguredBeep(750, 150)
 }
 
 SpeakUnableToHideWindow(alreadyQuiet := false) {
@@ -964,7 +1017,7 @@ LoadConfig() {
         g_Cfg := Map()                  ; CaseSense is only assignable while empty
         g_Cfg.CaseSense := false
     }
-    for k, v in Map("SoundMode","Wav", "BeepFreq","400", "BeepDur","40"
+    for k, v in Map("SoundMode","Wav", "BeepFreq","400", "BeepDur","40", "BeepVolume","100"
                   , "WavPath","C:\Windows\Media\Speech Misrecognition.wav"
                   , "Speak","0", "ConfirmCloseAll","1", "AutoApply","1"
                   , "HideIconWhenEmpty","0", "QuietPlugin","1"
@@ -990,7 +1043,7 @@ LoadRules(force := false) {
     ini := ParseIni()
     rules := []
     for sec in ini.order {
-        if (sec = CFG_SEC || sec = OLD_CFG || sec = HID_SEC)
+        if (sec = CFG_SEC || sec = OLD_CFG || sec = HID_SEC || sec = "__MiniTrayTeamsPairs__")
             continue
         kv := ini.data[sec]
         rules.Push({ name  : sec
@@ -1080,12 +1133,16 @@ EnsureIni() {
 FindRule(cls, title) {
     global g_Rules
     LoadRules()
+    return SelectWindowRule(g_Rules, cls, title)
+}
+
+SelectWindowRule(rules, cls, title) {
     cls := Trim(cls), title := Trim(title)
 
-    for r in g_Rules
+    for r in rules
         if (r.on && r.cmp = "title" && r.title != "" && TitleMatches(title, r))
             return r
-    for r in g_Rules
+    for r in rules
         if (r.on && r.cmp = "class" && r.cls != "" && r.cls = cls)
             return r
     return 0
@@ -1227,8 +1284,18 @@ ApplyRuleToActiveWindow() {
     hwnd := WinExist("A")
     if !hwnd
         return
-    r := FindRule(WinGetClass(hwnd), WinGetTitle(hwnd))
-    if (r && ApplyRule(r, hwnd))
+    try {
+        cls := WinGetClass("ahk_id " hwnd)
+        title := WinGetTitle("ahk_id " hwnd)
+    } catch {
+        return
+    }
+    r := FindRule(cls, title)
+    if !r {
+        Say("No matching title or class rule")
+        return
+    }
+    if ApplyRule(r, hwnd)
         Feedback()
 }
 
@@ -1255,18 +1322,18 @@ TryAutoApply(hwnd) {
 ; real work happens on a normal script thread in DrainEvents().
 InstallHooks() {
     global g_Hooks, g_CbProc, EV_FOREGROUND, EV_MOVESIZEEND
-    global EV_MINIMIZESTART, EV_NAMECHANGE
+    global EV_MINIMIZESTART, EV_NAMECHANGE, EV_SHOW
     if (g_CbProc)
         return
     g_CbProc := CallbackCreate(WinEventProc, "F", 7)
-    for ev in [EV_FOREGROUND, EV_MOVESIZEEND, EV_MINIMIZESTART, EV_NAMECHANGE] {
+    for ev in [EV_FOREGROUND, EV_MOVESIZEEND, EV_MINIMIZESTART, EV_NAMECHANGE, EV_SHOW] {
         h := DllCall("User32\SetWinEventHook", "UInt", ev, "UInt", ev
                    , "Ptr", 0, "Ptr", g_CbProc, "UInt", 0, "UInt", 0
                    , "UInt", 0x2, "Ptr")             ; OUTOFCONTEXT | SKIPOWNPROCESS
         if (h)
             g_Hooks.Push(h)
     }
-    DebugLog("WinEvent hooks installed: count=" g_Hooks.Length, g_Hooks.Length = 4 ? "INFO" : "WARN")
+    DebugLog("WinEvent hooks installed: count=" g_Hooks.Length, g_Hooks.Length = 5 ? "INFO" : "WARN")
 }
 
 RemoveHooks() {
@@ -1304,6 +1371,9 @@ DrainEvents() {
 HandleEvent(ev, hwnd) {
     global EV_FOREGROUND, EV_MOVESIZEEND, EV_MINIMIZESTART, EV_NAMECHANGE
     global g_Restoring, g_ForegroundRuleHwnd, g_ForegroundRuleUntil
+
+    if TeamsCaptureCompanion(hwnd)
+        return
 
     ; WinEvents may re-enter while an earlier event is still being handled.
     ; Never auto-apply or queue another hide against a window in the middle of
@@ -1366,6 +1436,17 @@ UpdateHiddenWindowTitle(hwnd, hiddenIndex := 0) {
         hiddenIndex := FindHidden(hwnd)
     if (!hiddenIndex || hiddenIndex > g_Hidden.Length)
         return false
+
+    if (g_Hidden[hiddenIndex].hwnd != hwnd) {
+        for member in TeamsCompanions(g_Hidden[hiddenIndex]) {
+            if (member.hwnd = hwnd) {
+                try member.title := WinGetTitle("ahk_id " hwnd)
+                SaveHidden()
+                break
+            }
+        }
+        return false
+    }
 
     try title := Trim(WinGetTitle("ahk_id " hwnd))
     catch
@@ -1979,9 +2060,13 @@ ResolveExplorerActiveWindow(hwnd) {
 
 FindHidden(hwnd) {
     global g_Hidden
-    for i, e in g_Hidden
+    for i, e in g_Hidden {
         if (e.hwnd = hwnd)
             return i
+        for member in TeamsCompanions(e)
+            if (member.hwnd = hwnd)
+                return i
+    }
     return 0
 }
 
@@ -2012,6 +2097,8 @@ HideActiveToTray() {
     rawHwnd := WinExist("A")
     hwnd := ResolveExplorerActiveWindow(rawHwnd)
     hwnd := ResolveStaleHiddenHideTarget(hwnd)
+    if TryHideTeamsMeetingPair(hwnd)
+        return
     blockReason := hwnd ? WindowHideBlockReason(hwnd) : "no active window"
 
     if (hwnd != rawHwnd) {
@@ -2056,7 +2143,329 @@ HideActiveToTray() {
         SpeakUnableToHideWindow()
         return
     }
-    HideToTray(hwnd)
+    ; Shift+Escape reports only the hidden window title.
+    HideToTray(hwnd, false, 0, 0, true, 0, "", true, true, true)
+}
+
+; Teams meeting + compact-view bar: one logical MiniTray record.
+; Only TeamsWebView windows in the same Teams process with the same meeting
+; title key can be paired. No other application gets multi-window hiding.
+
+TeamsMeetingTitleInfo(title) {
+    title := Trim(title)
+    if !RegExMatch(title, "i)Microsoft\s+Teams\s*$")
+        return 0
+    ; Teams uses both "Meeting compact view" and "Meeting compact view bar".
+    compactPrefix := "i)^Meeting compact view(?:\s+bar)?(?=\s|[|:\-\x{2013}\x{2014}\x{2022}]|$)"
+    compact := !!RegExMatch(title, compactPrefix)
+    base := RegExReplace(title, compactPrefix "[\s|:\x{2013}\x{2014}\x{2022}\-]*", "")
+    base := RegExReplace(base, "i)[\s|\x{2013}\x{2014}\x{2022}\-]*Microsoft\s+Teams\s*$", "")
+    base := Trim(base, " `t`r`n|:-")
+    if (base = "")
+        return 0
+    return {key: StrLower(RegExReplace(base, "\s+", " ")), compact: compact, label: base}
+}
+
+TeamsMeetingWindowInfo(hwnd) {
+    if !hwnd
+        return 0
+    try {
+        if (StrLower(WinGetClass("ahk_id " hwnd)) != "teamswebview")
+            return 0
+        exe := StrLower(WinGetProcessName("ahk_id " hwnd))
+        if (exe != "ms-teams.exe" && exe != "teams.exe" && exe != "msteams.exe")
+            return 0
+        info := TeamsMeetingTitleInfo(WinGetTitle("ahk_id " hwnd))
+        if !info
+            return 0
+        info.hwnd := hwnd
+        info.pid := WinGetPID("ahk_id " hwnd)
+        return info
+    } catch {
+        return 0
+    }
+}
+
+TeamsCompanions(e) {
+    return e.HasOwnProp("teamsCompanions") ? e.teamsCompanions : []
+}
+
+TeamsEntryMembers(e) {
+    ; Reveal background compact bars first, and the main meeting last.
+    members := TeamsCompanions(e).Clone()
+    members.Push(e)
+    return members
+}
+
+TeamsHideMember(hwnd, expected) {
+    info := TeamsMeetingWindowInfo(hwnd)
+    if (!info || info.pid != expected.pid || info.key != expected.key
+            || !DllCall("User32\IsWindowVisible", "Ptr", hwnd)
+            || !DllCall("User32\IsWindowEnabled", "Ptr", hwnd)
+            || WindowIsHung(hwnd))
+        return 0
+    ; The compact bar may be an owned/tool window. This exception is granted
+    ; only after the class, executable, PID and matching meeting key checks.
+    if (!info.compact && WindowHideBlockReason(hwnd) != "")
+        return 0
+    if !BeginTransition(hwnd)
+        return 0
+    try {
+        entry := {hwnd: hwnd, pid: info.pid, how: "hide", proc: AppNameFor(hwnd)
+            , title: WinGetTitle("ahk_id " hwnd), focus: 0, focusClass: "", batchId: 0, batchRank: 0}
+        if !DllCall("User32\ShowWindowAsync", "Ptr", hwnd, "Int", 0)
+            return 0
+        deadline := A_TickCount + 300
+        while DllCall("User32\IsWindowVisible", "Ptr", hwnd) {
+            if !WindowMatchesRecord(entry)
+                return 0
+            if (A_TickCount >= deadline) {
+                ; Undo a delayed hide on the same owner queue. If even the
+                ; undo could not be queued, retain the record for recovery.
+                return RequestEntryRevealAsync(entry) ? 0 : entry
+            }
+            Sleep 10
+        }
+        return entry
+    } finally {
+        EndTransition(hwnd)
+    }
+}
+
+TryHideTeamsMeetingPair(hwnd) {
+    global g_Hidden, g_TeamsPairBusy, g_FocusBridgeGui
+    info := TeamsMeetingWindowInfo(hwnd)
+    if (!info || g_TeamsPairBusy || FindHidden(hwnd))
+        return false
+    mainHwnd := info.compact ? 0 : hwnd
+    bars := []
+    mainCount := 0
+    for candidate in WinGetList("ahk_class TeamsWebView") {
+        other := TeamsMeetingWindowInfo(candidate)
+        if (!other || other.pid != info.pid || other.key != info.key
+                || !DllCall("User32\IsWindowVisible", "Ptr", candidate) || FindHidden(candidate))
+            continue
+        if other.compact
+            bars.Push(candidate)
+        else {
+            mainCount++
+            if !mainHwnd
+                mainHwnd := candidate
+        }
+    }
+    if (!mainHwnd || mainCount > 1)
+        return false
+    if (WindowHideBlockReason(mainHwnd) != "")
+        return false
+
+    g_TeamsPairBusy := true
+    modeToken := 0
+    hidden := []
+    main := 0
+    committed := false
+    try {
+        StartQuiet()
+        modeToken := BeginNvdaModeGuard()
+        RememberNvdaFocus(hwnd, info.pid)
+        originalFocus := 0
+        try originalFocus := ControlGetFocus("ahk_id " hwnd)
+        PrimeBatchFocusBridge()
+
+        ; The full meeting is always the public entry, regardless of which
+        ; member owned focus when Shift+Escape was pressed.
+        for bar in bars {
+            if (member := TeamsHideMember(bar, info))
+                hidden.Push(member)
+        }
+        main := TeamsHideMember(mainHwnd, info)
+        if !main {
+            ; Roll back already-hidden bars if the meeting refused to hide.
+            ; Any unresponsive survivor is still tracked, never abandoned.
+            for member in hidden {
+                if !RevealBatchFast(member)
+                    g_Hidden.Push(member)
+            }
+            FinalizeSingleHideState()
+            SpeakUnableToHideWindow(true)
+            return true
+        }
+        if (hwnd = mainHwnd)
+            main.focus := originalFocus
+        main.teamsKey := info.key
+        main.teamsCompanions := hidden
+        main.teamsRestoring := false
+        g_Hidden.Push(main)
+        committed := true
+        g_TeamsPairBusy := false
+        TeamsCaptureNewCompanions(main.hwnd, main.pid)
+
+        nextHwnd := FocusNextWindow(mainHwnd)
+        if !nextHwnd
+            FocusDesktop()
+        if IsObject(g_FocusBridgeGui)
+            try g_FocusBridgeGui.Hide()
+        missing := Max(0, bars.Length - hidden.Length)
+        SayDeferredHideFinal(main.title (missing ? " hidden; compact view could not be hidden" : " hidden"), 1200)
+        FinalizeSingleHideState()
+        ; Teams can create its compact bar after hiding the full meeting.
+        ; The SHOW event is primary; bounded retries cover a missing event.
+        for delay in [60, 180, 500, 1200]
+            SetTimer(TeamsCaptureNewCompanions.Bind(main.hwnd, main.pid), -delay)
+        DebugLog("Teams meeting pair hidden as one item: main=" main.hwnd
+            " companions=" main.teamsCompanions.Length, "INFO")
+        return true
+    } catch Error as err {
+        if !committed {
+            if (IsObject(main) && !FindHidden(main.hwnd))
+                hidden.Push(main)
+            for member in hidden {
+                if (WindowMatchesRecord(member) && !FindHidden(member.hwnd)
+                        && !RevealBatchFast(member))
+                    g_Hidden.Push(member)
+            }
+            FinalizeSingleHideState()
+        }
+        DebugException("Teams pair hide failed", err)
+        SpeakUnableToHideWindow(true)
+        return true
+    } finally {
+        g_TeamsPairBusy := false
+        if modeToken
+            EndNvdaModeGuard(modeToken)
+        if !committed {
+            if IsObject(g_FocusBridgeGui)
+                try g_FocusBridgeGui.Hide()
+            EndQuiet()
+        }
+    }
+}
+
+TeamsCaptureCompanion(hwnd) {
+    global g_Hidden, g_TeamsPairBusy, g_Restoring
+    if (g_TeamsPairBusy || g_Restoring)
+        return false
+    info := TeamsMeetingWindowInfo(hwnd)
+    if (!info || !info.compact || !DllCall("User32\IsWindowVisible", "Ptr", hwnd))
+        return false
+    for parent in g_Hidden.Clone() {
+        if (!parent.HasOwnProp("teamsKey") || parent.teamsKey != info.key
+                || parent.pid != info.pid || !WindowMatchesRecord(parent)
+                || (parent.HasOwnProp("teamsRestoring") && parent.teamsRestoring)
+                || DllCall("User32\IsWindowVisible", "Ptr", parent.hwnd))
+            continue
+        g_TeamsPairBusy := true
+        try {
+            member := TeamsHideMember(hwnd, info)
+            if !member
+                return false
+            for index, previous in parent.teamsCompanions {
+                if (previous.hwnd = hwnd) {
+                    parent.teamsCompanions[index] := member
+                    SaveHidden()
+                    return true
+                }
+            }
+            parent.teamsCompanions.Push(member)
+            SaveHidden()
+            DebugLog("Attached matching compact view to Teams item: main=" parent.hwnd
+                " compact=" hwnd, "INFO")
+            return true
+        } finally {
+            g_TeamsPairBusy := false
+        }
+    }
+    return false
+}
+
+TeamsCaptureNewCompanions(parentHwnd, pid, *) {
+    global g_Hidden
+    i := FindHidden(parentHwnd)
+    if (!i || g_Hidden[i].hwnd != parentHwnd || g_Hidden[i].pid != pid)
+        return
+    parent := g_Hidden[i]
+    if (!parent.HasOwnProp("teamsKey")
+            || (parent.HasOwnProp("teamsRestoring") && parent.teamsRestoring))
+        return
+    for candidate in WinGetList("ahk_class TeamsWebView")
+        TeamsCaptureCompanion(candidate)
+}
+
+NormalizeTeamsHiddenGroups() {
+    global g_Hidden
+    changed := false
+    i := g_Hidden.Length
+    while (i >= 1) {
+        parent := g_Hidden[i]
+        if !parent.HasOwnProp("teamsKey") {
+            i--
+            continue
+        }
+        survivors := []
+        for member in TeamsCompanions(parent) {
+            if WindowMatchesRecord(member)
+                survivors.Push(member)
+            else
+                changed := true
+        }
+        if WindowMatchesRecord(parent) {
+            parent.teamsCompanions := survivors
+        } else if survivors.Length {
+            replacement := survivors.Pop()
+            replacement.teamsKey := parent.teamsKey
+            replacement.teamsCompanions := survivors
+            replacement.teamsRestoring := parent.HasOwnProp("teamsRestoring") ? parent.teamsRestoring : false
+            g_Hidden[i] := replacement
+            changed := true
+        } else {
+            g_Hidden.RemoveAt(i)
+            changed := true
+        }
+        i--
+    }
+    return changed
+}
+
+TeamsAllMembersVisible(e) {
+    for member in TeamsEntryMembers(e) {
+        if (WindowMatchesRecord(member) && member.how != "min"
+                && !DllCall("User32\IsWindowVisible", "Ptr", member.hwnd))
+            return false
+    }
+    return true
+}
+
+AdoptTeamsPairRelationships() {
+    global g_Hidden, INI_FILE
+    raw := ""
+    try raw := IniRead(INI_FILE, "__MiniTrayTeamsPairs__")
+    catch
+        return
+    for line in StrSplit(raw, "`n", "`r") {
+        if !(p := InStr(line, "="))
+            continue
+        childHwnd := SubStr(line, 2, p - 2) + 0
+        values := StrSplit(SubStr(line, p + 1), "|")
+        if (values.Length != 3)
+            continue
+        parentHwnd := values[1] + 0
+        parentIndex := FindHidden(parentHwnd)
+        childIndex := FindHidden(childHwnd)
+        if (!parentIndex || !childIndex || parentIndex = childIndex)
+            continue
+        parent := g_Hidden[parentIndex]
+        child := g_Hidden[childIndex]
+        a := TeamsMeetingWindowInfo(parent.hwnd)
+        b := TeamsMeetingWindowInfo(child.hwnd)
+        if (!a || !b || !b.compact || a.key != b.key || a.pid != b.pid
+                || parent.pid != values[2] + 0 || child.pid != values[3] + 0)
+            continue
+        if !parent.HasOwnProp("teamsCompanions")
+            parent.teamsCompanions := []
+        parent.teamsKey := a.key
+        parent.teamsRestoring := false
+        parent.teamsCompanions.Push(child)
+        g_Hidden.RemoveAt(childIndex)
+    }
 }
 
 ; Snapshot the windows in the same top-to-bottom Z-order used by Alt+Tab.
@@ -2214,7 +2623,7 @@ FinalizeHideAllBatch(startedAt, hiddenCount, bridgePrimed, hiddenDetails, *) {
 HideToTray(hwnd, batchMode := false, batchId := 0, batchRank := 0
         , cacheNvdaFocus := true, presetFocus := 0
         , presetFocusClass := "", captureWin32Focus := true
-        , announceFailure := true) {
+        , announceFailure := true, titleOnly := false) {
     global g_Hidden, g_Cfg, g_ShellPid
     if !batchMode
         DebugLog("HideToTray entered: " DebugWindow(hwnd), "INFO")
@@ -2389,7 +2798,14 @@ HideToTray(hwnd, batchMode := false, batchId := 0, batchRank := 0
         ; that destination after the hide result. Native focus chatter remains
         ; suppressed, so the user hears one deterministic sequence.
         nextHwnd := FocusNextWindow(hwnd)
-        if nextHwnd {
+        if titleOnly {
+            if !nextHwnd
+                FocusDesktop()
+            ; Keep focus transfer quiet and announce only the window just hidden.
+            SayDeferredHideFinal(title " hidden", 1200)
+            EndNvdaModeGuard(modeGuardToken)
+            modeGuardToken := 0
+        } else if nextHwnd {
             nextFocus := FocusedWindowAnnouncement(nextHwnd)
             nextPid := 0
             try nextPid := WinGetPID("ahk_id " nextHwnd)
@@ -2674,6 +3090,13 @@ WaitForEntryVisible(e, timeoutMs := 0) {
 ; essential here: ordinary SetWindowPos can synchronously wait forever when a
 ; hidden application's UI thread has stopped pumping messages.
 RequestEntryRevealAsync(e) {
+    if e.HasOwnProp("teamsKey")
+        e.teamsRestoring := true
+    companionsQueued := true
+    for member in TeamsCompanions(e) {
+        if WindowMatchesRecord(member)
+            companionsQueued := RequestEntryRevealAsync(member) && companionsQueued
+    }
     if !WindowMatchesRecord(e)
         return false
 
@@ -2683,10 +3106,11 @@ RequestEntryRevealAsync(e) {
     DllCall("User32\ShowWindowAsync", "Ptr", e.hwnd, "Int", 4) ; SW_SHOWNOACTIVATE
     static flags := 0x0001 | 0x0002 | 0x0010 | 0x0040 | 0x4000
         ; NOSIZE | NOMOVE | NOACTIVATE | SHOWWINDOW | ASYNCWINDOWPOS
-    return !!DllCall("User32\SetWindowPos"
+    queued := !!DllCall("User32\SetWindowPos"
         , "Ptr", e.hwnd, "Ptr", 0
         , "Int", 0, "Int", 0, "Int", 0, "Int", 0
         , "UInt", flags)
+    return queued && companionsQueued
 }
 
 Reveal(e, activate := false, focusNow := true) {
@@ -2711,6 +3135,10 @@ RevealBatchFast(e, timeoutMs := 0) {
     wasHung := WindowIsHung(e.hwnd)
     queued := RequestEntryRevealAsync(e)
     visible := queued && WaitForEntryVisible(e, timeoutMs)
+    for member in TeamsCompanions(e) {
+        if WindowMatchesRecord(member)
+            visible := WaitForEntryVisible(member, timeoutMs) && visible
+    }
     if !visible {
         DebugLog("Async reveal did not complete: hwnd=" e.hwnd
             " queued=" queued " hung=" (wasHung || WindowIsHung(e.hwnd))
@@ -3271,6 +3699,10 @@ ForceControlFocus(winHwnd, ctrl) {
 }
 
 Dismiss(e) {
+    if e.HasOwnProp("teamsKey")
+        e.teamsRestoring := true
+    for member in TeamsCompanions(e)
+        Dismiss(member)
     if !WindowMatchesRecord(e)
         return false
 
@@ -3396,6 +3828,7 @@ RequestNvdaSavedFocusRestore(e) {
 
 RestoreOne(hwnd, announceWindow := false, pendingRetry := false, *) {
     global g_Hidden, SPEECH_SETTLE, g_FocusBridgeGui, NATIVE_RESTORE_HANDOFF_SETTLE
+    NormalizeTeamsHiddenGroups()
     startedAt := A_TickCount
     DebugLog("RestoreOne requested: hwnd=" hwnd " hiddenCount=" g_Hidden.Length, "INFO")
     if !(i := FindHidden(hwnd)) {
@@ -3520,6 +3953,7 @@ CloseOne(
 
 RestoreGroup(proc, *) {
     global g_Hidden, g_Restoring, g_FocusBridgeGui, NATIVE_RESTORE_HANDOFF_SETTLE
+    NormalizeTeamsHiddenGroups()
     DebugLog("RestoreGroup requested: app=" proc " hiddenCount=" g_Hidden.Length, "INFO")
 
     matches := []
@@ -3736,6 +4170,7 @@ BuildRestoreAllOrder(entries) {
 
 RestoreEverything(saySummary) {
     global g_Hidden, g_Restoring, g_Cfg, g_FocusBridgeGui, NATIVE_RESTORE_HANDOFF_SETTLE
+    NormalizeTeamsHiddenGroups()
     startedAt := A_TickCount
     DebugLog("RestoreEverything requested: count=" g_Hidden.Length
         " nativeHandoff=1", "INFO")
@@ -3857,6 +4292,7 @@ FinalizeRestoreAllBatch(startedAt, restoredCount, *) {
 
 RestoreLast(*) {
     global g_Hidden
+    NormalizeTeamsHiddenGroups()
     if (g_Hidden.Length = 0) {
         StartQuiet(700)
         SayQuietFinal("no windows hidden", 500)
@@ -3888,7 +4324,10 @@ Prune() {
     if RefreshShellIdentity()
         SetTimer(ReapplyHiddenTaskbarTabs, -700)
 
-    changed := false
+    changed := NormalizeTeamsHiddenGroups()
+    for parent in g_Hidden.Clone()
+        if parent.HasOwnProp("teamsKey")
+            TeamsCaptureNewCompanions(parent.hwnd, parent.pid)
     i := g_Hidden.Length
     while (i >= 1) {
         if !WindowMatchesRecord(g_Hidden[i]) {
@@ -3920,15 +4359,27 @@ Prune() {
 ; every change and re-adopted at startup.
 SaveHidden() {
     global g_Hidden, INI_FILE, HID_SEC
+    NormalizeTeamsHiddenGroups()
     try IniDelete(INI_FILE, HID_SEC)
-    for i, e in g_Hidden {
-        batchId := e.HasOwnProp("batchId") ? e.batchId : 0
-        batchRank := e.HasOwnProp("batchRank") ? e.batchRank : 0
-        ; v2 keeps hide-all batch order across a MiniTray restart. The title is
-        ; still the final field and may contain additional pipe characters.
-        IniWrite("v2|" e.hwnd "|" e.pid "|" e.how "|" e.focus "|"
-               batchId "|" batchRank "|" e.proc "|" e.title
-               , INI_FILE, HID_SEC, "W" i)
+    try IniDelete(INI_FILE, "__MiniTrayTeamsPairs__")
+    position := 0
+    for parent in g_Hidden {
+        members := [parent]
+        for member in TeamsCompanions(parent)
+            members.Push(member)
+        for e in members {
+            position++
+            batchId := e.HasOwnProp("batchId") ? e.batchId : 0
+            batchRank := e.HasOwnProp("batchRank") ? e.batchRank : 0
+            ; Existing v2 records keep every physical HWND crash-recoverable,
+            ; including when an older MiniTray version reads this INI.
+            IniWrite("v2|" e.hwnd "|" e.pid "|" e.how "|" e.focus "|"
+                batchId "|" batchRank "|" e.proc "|" e.title
+                , INI_FILE, HID_SEC, "W" position)
+            if (e.hwnd != parent.hwnd)
+                IniWrite(parent.hwnd "|" parent.pid "|" e.pid, INI_FILE
+                    , "__MiniTrayTeamsPairs__", "C" e.hwnd)
+        }
     }
 }
 
@@ -4002,6 +4453,7 @@ AdoptOrphans() {
                       , title: title, focus: focus
                       , batchId: batchId, batchRank: batchRank })
     }
+    AdoptTeamsPairRelationships()
     SaveHidden()
 }
 
@@ -4628,8 +5080,10 @@ MenuLabel(title) {
 ;     - when two or more distinct apps are hidden, Restore all and Close all
 ;       appear immediately above Settings;
 ;     - Settings is always the final row.
+;   App window level
+;     - hidden window titles and available group Move commands.
 ;   App context level
-;     - hidden window titles, then Restore all and Close all.
+;     - Restore all and Close all for the selected application.
 ;   Window context level
 ;     - Restore and Close.
 ;   Settings level
@@ -4638,7 +5092,7 @@ MenuLabel(title) {
 ;   Up / Down                       move within the current level and wrap
 ;   Enter / left click              restore a window or restore all app windows
 ;   Shift+Enter / Shift+left click  close a window or close all app windows
-;   Right on an app                 open its app context level
+;   Right on an app                 expand its hidden window list
 ;   Right-click / Applications      open app, window, or Settings context
 ;   Left / Escape                   return one level (Escape closes at top)
 
@@ -5042,8 +5496,8 @@ PopupEscape(*) {
 ; Top level: single hidden windows or multi-window app menus, then global
 ; Restore all / Close all when more than one app is hidden, then Settings.
 ; There is no placeholder row when nothing is hidden, so Settings is then the
-; sole cyclic item. App context: windows, Restore all, Close all, then the
-; currently valid Move up / Move down commands. Window context: Restore, Close,
+; sole cyclic item. App windows: titles and valid group Move commands.
+; App context: Restore all and Close all. Window context: Restore, Close,
 ; then the currently valid Move commands; the direct single-window tray context
 ; adds Settings as its final command. Settings: Window rules, Options, Exit.
 FillTrayPopup(selectIndex := 1, selectProc := "", selectHwnd := 0) {
@@ -5087,6 +5541,13 @@ FillTrayPopup(selectIndex := 1, selectProc := "", selectHwnd := 0) {
             g_PopupItems.Push({ kind: "ctxMoveOneDown", proc: g_PopupContextParent
                 , hwnd: g_PopupContextHwnd })
         }
+    } else if (g_PopupMode = "appContext" && grp.groups.Has(g_PopupProc)) {
+        if g_PopupLabel
+            g_PopupLabel.Text := ""
+        rows.Push("Restore all")
+        g_PopupItems.Push({ kind: "ctxRestoreGroup", proc: g_PopupProc, hwnd: 0 })
+        rows.Push("Close all")
+        g_PopupItems.Push({ kind: "ctxCloseGroup", proc: g_PopupProc, hwnd: 0 })
     } else if (g_PopupProc = "__settings__") {
         if g_PopupLabel
             g_PopupLabel.Text := "Settings"
@@ -5103,11 +5564,6 @@ FillTrayPopup(selectIndex := 1, selectProc := "", selectHwnd := 0) {
             rows.Push(MenuLabel(e.title))
             g_PopupItems.Push({ kind: "win", proc: g_PopupProc, hwnd: e.hwnd })
         }
-        rows.Push("Restore all")
-        g_PopupItems.Push({ kind: "restoreGroup", proc: g_PopupProc, hwnd: 0 })
-        rows.Push("Close all")
-        g_PopupItems.Push({ kind: "closeGroup", proc: g_PopupProc, hwnd: 0 })
-
         move := PopupProcessMoveAvailability(g_PopupProc)
         if move.up {
             rows.Push("Move up")
@@ -5138,8 +5594,8 @@ FillTrayPopup(selectIndex := 1, selectProc := "", selectHwnd := 0) {
 
         ; Global actions are useful only when hidden windows span more than
         ; one distinct application group. Multiple hidden windows belonging
-        ; to the same app keep their Restore all / Close all actions inside
-        ; that app's context menu and do not add duplicate global actions.
+        ; to the same app keep Restore all / Close all in that app's
+        ; Applications/right-click context, without duplicate global actions.
         if (grp.order.Length > 1) {
             rows.Push("Restore all")
             g_PopupItems.Push({ kind: "restoreAll", proc: "", hwnd: 0 })
@@ -5238,6 +5694,18 @@ PopupEnterWindows(proc) {
         return
     g_PopupMode := "browse"
     g_PopupProc := proc
+    FillTrayPopup(1)
+}
+
+PopupEnterAppContext(proc) {
+    global g_PopupMode, g_PopupProc, g_PopupContextHwnd, g_PopupContextParent
+    if (proc = "")
+        return
+    DebugLog("Opening application context: app=" proc, "INFO")
+    g_PopupMode := "appContext"
+    g_PopupProc := proc
+    g_PopupContextHwnd := 0
+    g_PopupContextParent := ""
     FillTrayPopup(1)
 }
 
@@ -5588,8 +6056,8 @@ PopupActivate(shiftAction := false, *) {
     switch it.kind {
         case "app":
             ; A multi-window app row is itself an action: ordinary activation
-            ; restores all; Shift activation closes all. Use Right/Context to
-            ; inspect individual hidden windows.
+            ; restores all; Shift activation closes all. Right opens its
+            ; windows; Applications/right-click opens group actions.
             if shiftAction
                 SetTimer(
                     PopupCloseKeepOpen.Bind(
@@ -5669,7 +6137,7 @@ PopupActivate(shiftAction := false, *) {
             PopupMoveCurrentGroup(-1)
         case "moveGroupDown":
             PopupMoveCurrentGroup(1)
-        ; Backward-compatible action kinds retained for any stale popup rows.
+        ; Application context commands target only the selected group.
         case "ctxRestoreGroup": PopupThen(RestoreGroup.Bind(it.proc))
         case "ctxCloseGroup":
             SetTimer(
@@ -5698,7 +6166,7 @@ PopupActivate(shiftAction := false, *) {
 }
 
 
-; At the top level, Right opens a multi-window app context or Settings.
+; At the top level, Right expands a multi-window app or opens Settings.
 ; Single-window rows use Applications/right-click for Restore/Close context.
 ; Left returns from any context/submenu to its exact parent.
 PopupDrillIn(*) {
@@ -5753,13 +6221,13 @@ PopupCloseSelected(*) {
 }
 
 ; Right-click, Applications, or Shift+F10 opens the relevant accessible
-; context: app rows expose windows plus Restore all/Close all; window rows expose
+; context: app rows expose Restore all/Close all; window rows expose
 ; Restore/Close; Settings exposes Window rules/Options/Exit.
 PopupContextMenu(guiObj, ctrl, item, isRightClick, x, y) {
     global g_PopupLB, g_PopupProc, g_PopupMode
     EndQuiet()
 
-    if (g_PopupMode = "windowContext" || ctrl != g_PopupLB)
+    if (g_PopupMode = "windowContext" || g_PopupMode = "appContext" || ctrl != g_PopupLB)
         return
 
     ; A ListBox ContextMenu event does not always identify the row that was
@@ -5778,7 +6246,7 @@ PopupContextMenu(guiObj, ctrl, item, isRightClick, x, y) {
         return
 
     if (it.kind = "app")
-        PopupEnterWindows(it.proc)
+        PopupEnterAppContext(it.proc)
     else if (it.kind = "win")
         PopupEnterWindowContext(it.hwnd, g_PopupProc)
     else if (it.kind = "settings")
@@ -5811,12 +6279,12 @@ PopupItemAtPointer() {
 PopupOpenKeyboardContext(*) {
     global g_PopupProc, g_PopupMode
     EndQuiet()
-    if (g_PopupMode = "windowContext")
+    if (g_PopupMode = "windowContext" || g_PopupMode = "appContext")
         return
     if !(it := PopupSelectedItem())
         return
     if (it.kind = "app")
-        PopupEnterWindows(it.proc)
+        PopupEnterAppContext(it.proc)
     else if (it.kind = "win")
         PopupEnterWindowContext(it.hwnd, g_PopupProc)
     else if (it.kind = "settings")
@@ -5933,9 +6401,13 @@ BuildMainGui() {
     tab.UseTab(3)
     g.Add("Text", "x28 y62 w120", "Sound")
     g.Add("DropDownList", "x150 y58 w120 vOptSound", ["Wav", "Beep", "None"])
-    g.Add("Text", "x28 y+14 w120", "Beep freq / ms")
+    g.Add("Text", "x28 y+14 w120", "Frequency (Hz)")
     g.Add("Edit", "x150 yp-4 w70 vOptFreq Number")
-    g.Add("Edit", "x+8 yp w70 vOptDur Number")
+    g.Add("Text", "x242 yp+4 w130", "Duration (ms)")
+    g.Add("Edit", "x384 yp-4 w70 vOptDur Number")
+    g.Add("Text", "x480 yp+4 w130", "Beep volume (%)")
+    g.Add("Edit", "x620 yp-4 w70 vOptBeepVolume Number")
+    g.Add("UpDown", "Range0-100 vOptBeepVolumeSpin", 100)
     g.Add("Text", "x28 y+14 w120", "Wav path")
     g.Add("Edit", "x150 yp-4 w500 vOptWav")
     g.Add("CheckBox", "x150 y+16 vOptSpeak", "Announce actions through NVDA when it is running")
@@ -6098,6 +6570,7 @@ LoadOptionsIntoGui() {
     ChooseText(g_MainGui["OptSound"], ["Wav", "Beep", "None"], g_Cfg.Get("SoundMode", "Wav"))
     g_MainGui["OptFreq"].Value    := g_Cfg.Get("BeepFreq", "400")
     g_MainGui["OptDur"].Value     := g_Cfg.Get("BeepDur", "40")
+    g_MainGui["OptBeepVolumeSpin"].Value := g_Cfg.Get("BeepVolume", "100")
     g_MainGui["OptWav"].Value     := g_Cfg.Get("WavPath", "")
     g_MainGui["OptSpeak"].Value   := (g_Cfg.Get("Speak", "0") = "1")
     g_MainGui["OptConfirm"].Value := (g_Cfg.Get("ConfirmCloseAll", "1") = "1")
@@ -6114,6 +6587,7 @@ SaveOptionsFromGui() {
     set := Map("SoundMode",       g_MainGui["OptSound"].Text
              , "BeepFreq",        g_MainGui["OptFreq"].Value
              , "BeepDur",         g_MainGui["OptDur"].Value
+             , "BeepVolume",      g_MainGui["OptBeepVolume"].Value
              , "WavPath",         g_MainGui["OptWav"].Value
              , "Speak",           g_MainGui["OptSpeak"].Value ? "1" : "0"
              , "ConfirmCloseAll", g_MainGui["OptConfirm"].Value ? "1" : "0"
@@ -6125,6 +6599,8 @@ SaveOptionsFromGui() {
     previous := g_WindowShortcuts.Clone()
     shortcutsApplied := false
     try {
+        if (!IsInt(set["BeepVolume"]) || set["BeepVolume"] < 0 || set["BeepVolume"] > 100)
+            throw ValueError("Beep volume must be a whole percentage from 0 to 100.")
         bindings := ValidateWindowShortcuts(requested)
         nextCfg := g_Cfg.Clone()
         for k, v in set
@@ -6621,6 +7097,7 @@ QuitMiniTray(*) {
 
 RestoreAllForExit() {
     global g_Hidden, g_Restoring
+    NormalizeTeamsHiddenGroups()
 
     entries := BuildRestoreAllOrder(g_Hidden.Clone())
     restoredCount := 0
@@ -6658,6 +7135,7 @@ RestoreAllForExit() {
 ; clean-exit paths.
 HandleExit(reason, code) {
     global g_Hidden, g_FocusBridgeGui
+    NormalizeTeamsHiddenGroups()
     DebugLog("HandleExit: reason=" reason " code=" code " hidden=" g_Hidden.Length, "INFO")
     RemoveHooks()
     if IsObject(g_FocusBridgeGui)
@@ -6672,7 +7150,7 @@ HandleExit(reason, code) {
             ; A minimize-backed item is reachable again as soon as its taskbar
             ; tab is restored. A hide-backed item is forgotten only after the
             ; owner actually processes the async show request.
-            if (e.how = "min" || DllCall("User32\IsWindowVisible", "Ptr", e.hwnd))
+            if TeamsAllMembersVisible(e)
                 Forget(e.hwnd)
         } catch {
             ; window already gone; nothing to un-hide
@@ -7214,3 +7692,6 @@ MTIcon_OnTaskbarCreated(wParam, lParam, msg, hwnd) {
             MTIcon_SetHidden(true, "restore state after shell restart")
     return 0
 }
+
+
+
