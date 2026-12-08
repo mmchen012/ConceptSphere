@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" type="text/css" href="../style.css" media="screen">
+<title>IBMTTS driver 26.6.2</title>
+</head>
+<body>
+<h1>IBMTTS driver, Add-on for NVDA</h1>
+<p>This add-on implements NVDA compatibility with the IBMTTS synthesizer.<br />
+  We can not distribute the IBMTTS libraries. So it is just the driver.<br />
+  If you want to improve this driver, feel free to send your pull requests!  </p>
+<p>Although this driver is compatible with Eloquence libraries (since Eloquence has the same api as IBMTTS) it's not recommended to use Eloquence with this driver due to licensing issues. Before using any synthesis libraries with this driver, it's recommended to get the license usage rights first.</p>
+<p>This driver was developed with the documentation available for IBMTTS, publicly available on the web. See references section for more details.</p>
+<h2>Download.</h2>
+<p>The latest release is available to <a href="https://davidacm.github.io/getlatest/gh/davidacm/NVDA-IBMTTS-Driver">download in this link</a></p>
+<h2>What is IBMTTS synthesizer?</h2>
+<p>ViaVoice TTS is a text-to-speech engine developed by IBM, which synthesizes textual representation of human language into speech.</p>
+<h2>Features and settings.</h2>
+<ul>
+<li>Voice, variant, rate, pitch, inflection and volume  setting support.</li>
+<li>Extra head size, Roughness, Breathiness parameters settings support. Create your own voice!</li>
+<li>Enable or disable backquote voice tags. Disable it to protect yourself from malicious codes from jokers, enable it to do many fun things with the synthesizer. Requires some extra tweaking with NVDA though to get it to work properly.</li>
+<li>Rate boost. If the synthesizer does not speak very fast to  you, then enable it and get the maximum voice speed!</li>
+<li>auto language switching. Let the synthesizer read text to you in the correct language when marked up.</li>
+<li>comprehensive filtering. This driver includes a comprehensive set of filters to fix crashes and other odd behavior of the synthesizer.</li>
+<li>dictionary support. This driver supports the integration of special words, roots, and abbreviation  user dictionaries for each language. Ready-made dictionary sets may be obtained from <a href="https://github.com/eigencrow/IBMTTSDictionaries">the community dictionary repository</a> or <a href="https://github.com/mohamed00/AltIBMTTSDictionaries">mohamed00's alternative repository (with IBM synth dictionaries)</a></li>
+</ul>
+<h3>Extra settings:</h3>
+<ul>
+<li>Enable abbreviation expansion: toggles expannsion of abbreviations. Note that disabling this option will also disable the expansion of any abbreviations specified in user-provided abbreviation dictionaries.</li>
+<li>Enable phrase prediction: if this option is enabled, the synthesizer will try to predict where pauses would occur in sentences based on their structure, for example, by using words like "and" or "the" as phrase boundaries. If this option is off, it will only pause if commas or other such punctuation is encountered.</li>
+<li>Pauses: This is a combo box with three options.</li>
+<li>Do not shorten: pauses will not be shortened at all, and the original pauses of IBMTTS will be used in all cases.</li>
+<li>Shorten at end of text only: pauses of punctuation symbols such as periods and commas will not be shortened, but they will be shortened when text ends, for example when pressing NVDA+t twice quickly to spell the title bar of an application character by character.</li>
+<li>
+<p>Shorten all pauses: all pauses including punctuation pauses and pauses that occur at the end of text will be shortened.</p>
+</li>
+<li>
+<p>Always send current speech settings: there is a bug in the synthesizer that will occasionally cause the speech and pitch settings to be briefly reset to their default values. The cause of this issue is currently unknown, however a workaround is to continuously send the current speech rate and pitch settings. This option should generally be enabled. However, it should be disabled if reading text that contains backquote voice tags.</p>
+</li>
+<li>Sample rate: changes the synthesizer's sound quality. Most useful for IBMTTS, where setting the sample rate to 8 kHz enables access to a new set of voices.</li>
+</ul>
+<h3>IBMTTS category settings.</h3>
+<p>This add-on has its own category of settings within NVDA options, to manage some internal functionality not related to speech synthesis.</p>
+<ul>
+<li>Automatically check for updates for IBMTTS: If this option is checked, the add-on will check daily for new versions available.</li>
+<li>Check for update  button: Manually check for new add-on updates.</li>
+<li>IBMTTS folder address: The path to load the IBMTTS library. It can be absolute or relative.</li>
+<li>IBMTTS library name (dll): The name of the library (dll). Don't include paths, only the name with the extension, typically ".dll".</li>
+<li>Browse for  IBMTTS library... Opens a file browse dialog to search for the IBMTTS library on the system. It will be saved as an absolute path.</li>
+<li>Copy IBMTTS files in an  add-on (may not work for some IBMTTS distributions): If the library path for IBMTTS has been set, it will copy all the folder files to a new add-on called eciLibraries and update the current path to a relative path. It's very useful in NVDA portable versions. It only works for libraries that use "eci.ini" files for voice language information. If the library uses the Windows registry, then this option won't work.</li>
+</ul>
+<p>Note: The automatic or manual update functionality won't remove the internal files of the add-on. If you use your libraries in that place, you can safely use this function. Your libraries will be safe.</p>
+<h2>64-bit Compatibility &amp; Architecture</h2>
+<p>Starting with <strong>NVDA 2026</strong>, the screen reader has transitioned to a 64-bit Python interpreter. Since native 64-bit IBMTTS libraries are unavailable, a custom compatibility layer has been implemented to bridge the 64-bit Python environment with the existing 32-bit IBMTTS libraries.</p>
+<h3>Implementation Details</h3>
+<p>To achieve seamless integration, the driver utilizes the following architecture:</p>
+<ul>
+<li><strong>32-bit DLL Host:</strong> A specialized rust 32-bit host acts as a bridge for 64-bit processes. This host is capable of loading the required <code>eci.dll</code> dynamically.</li>
+<li><strong>Inter-Process Communication (IPC):</strong></li>
+<li><strong>Function Calls:</strong> Communication is handled via <strong>overlapped named pipes</strong> in message mode.</li>
+<li>
+<p><strong>Audio Streaming:</strong> High-performance audio data transfer is managed through <strong>shared memory</strong>, using synchronization events to signal read/write operations between processes.</p>
+</li>
+<li>
+<p><strong>Execution:</strong> The host process is instantiated using <code>rundll32</code>.</p>
+</li>
+<li><strong>Python Proxy:</strong> A Python-based proxy replaces the standard <code>eci.dll</code>. It communicates with the host's endpoints and processes the audio stream directly from shared memory.</li>
+<li><strong>Dynamic Loading:</strong> The driver automatically detects the environment. The proxy is only initialized when running under <strong>NVDA 64-bit</strong>; on <strong>NVDA 32-bit</strong>, the original <code>eci.dll</code> is loaded natively.</li>
+</ul>
+<h3>32 bits host bridge</h3>
+<p>For detailed implementation details of the 32-bit host, please refer to the following repository:
+<a href="https://github.com/davidacm/ibmtts-host32-bridge">ibmtts-host32-bridge</a></p>
+<h2>Requirements.</h2>
+<h3>NVDA.</h3>
+<p>You need NVDA 2019.3 or later.</p>
+<h3>IBMTTS synthesizer libraries.</h3>
+<p>This is just the driver, you must   get the libraries from  somewhere else.<br />
+  This driver supports the slightly newer libraries that add East-Asian language support, and has specific fixes for the proper encoding of text. The older libraries without this should work, though.<br />
+  As of version 21.03A1, this driver also works with the even newer libraries from IBM, rather than just the SpeechWorks ones. A set of independent fixes for those libraries is included, and the additional languages and other differences are accounted for. Concatenative voices are supported, and can be accessed by setting the sample rate to 8 kHz after installing voices. For best results, use the June 2005 build of ibmeci.dll (version 7.0.0.0) as older versions can be unstable when receiving text rapidly, for example, by quickly scrolling through items in a list. Also note that if you are using Hong Kong Cantonese or Chinese IBMTTS libraries, you may want to disable the use spelling functionality if supported option, to prevent some characters in these languages from being spelled out using the pinyin they are internally converted to.</p>
+<h2>Installation.</h2>
+<p>Just install it as an NVDA add-on. Then open NVDA dialog settings, and set the IBMTTS folder files in the IBMTTS category.
+  Also in this category you can copy the external IBMTTS files into an Add-on to use it locally.</p>
+<h2>Contributing to translation.</h2>
+<p>In order to make your work easier, I have left a 
+<a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/IBMTTS.pot">translation template in the master branch.</a></p>
+<p>For the documentation, I created a file called <a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/docChangelog-for-translators.md">"docChangelog-for-translators.md".</a>
+you can use that file to see what has been changed in the documentation and update the documentation for your language.</p>
+<p>If you want to translate this add-on to another language and you don't want to open a github account or install python and other tools needed for the translation, do the following steps:</p>
+<ol>
+<li>Use
+<a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/IBMTTS.pot">this template</a>,
+as a base for the target language.</li>
+<li>Download
+<a href="https://poedit.net/">"poedit"</a>,
+this software will help you manage the translation strings.</li>
+<li>If you want to translate the documentation too, you can see the new changes of the documentation
+<a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/docChangelog-for-translators.md">at this link.</a> You can see the <a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/readme.md">full english documentation here.</a></li>
+<li>Once you finished the translation, you can send me it to: "dhf360@gmail.com".</li>
+</ol>
+<p>You won't need to compile the source files. I'll do it when releasing a new add-on version. I will mention your name in the respective commit. If you don't wish to be mentioned, let me in the e-mail.</p>
+<p>Note: make sure you have used the latest translation strings template.</p>
+<p>This is an alternative method. If you want, you always can go by the usual way. Fork this repo, update the translation for your language, and send me a PR. But this way just will add more complexity for you.</p>
+<h2>Packaging it for distribution.</h2>
+<ol>
+<li>Install python, currently python 3.7 is used, but You can use a newer version.</li>
+<li>Install gettext, you can download a distribution for windows in <a href="https://mlocati.github.io/articles/gettext-iconv-windows.html">this link.</a> If you're using windows 64 bits, I recommend <a href="https://github.com/mlocati/gettext-iconv-windows/releases/download/v0.21-v1.16/gettext0.21-iconv1.16-shared-64.exe">this version.</a></li>
+<li>(optional but recommended step) create a python virtual environment to be used to manage NVDA add-ons. In the console, use "python -m venv PAT_TO_FOLDER". Where PAT_TO_FOLDER is the path of your desired path for the virtual environment.</li>
+<li>If you did step 2, go to the PAT_TO_FOLDER and inside scripts folder, execute "activate". The name of the environment should be shown in the console prompt.</li>
+<li>Clone this repo in your desired path: "git clone https://github.com/davidacm/NVDA-IBMTTS-Driver.git".</li>
+<li>In the same console instance, go to the folder of this repo.</li>
+<li>Install the requirements: "pip install -r requirements.txt".</li>
+<li>Run the scons command. The created add-on, if there were no errors, is placed in the root directory of this repo.</li>
+</ol>
+<p>Once you close the console, the virtual environment is deactivated.</p>
+<h3>Packaging libraries as an independent add-on.</h3>
+<p>Is not recommended to include the libraries with this driver. It's because if the user updates the driver from the
+<a href="https://github.com/davidacm/NVDA-IBMTTS-Driver">official repo</a>,
+using the NVDA add-on installer, the old version will be deleted including the libraries. One solution for this, is to install the libraries in a separate add-on.
+<a href="https://github.com/davidacm/ECILibrariesTemplate">Follow this link</a>
+to know how to package the libraries in a separate add-on.</p>
+<h3>Notes:</h3>
+<ul>
+<li>If you use the internal update feature (manual or automatic) the libraries won't be deleted even if they are inside the add-on.</li>
+<li>if the synthesizer is inside the add-on or in
+<a href="https://github.com/davidacm/ECILibrariesTemplate">"eciLibraries"</a>
+add-on, the driver will update the ini library paths automatically. So you can use it on portable NVDA versions.</li>
+<li>when you use the "Copy IBMTTS files in an  add-on" button, it will create a new add-on. So, if you want to uninstall IBMTTS, you'll need to uninstall two add-ons: "IBMTTS driver" and "Eci libraries".</li>
+<li>scons and gettext tools on this project are  compatible with python 3 only. Doesn't work with python 2.7.</li>
+<li>You can put the extra IBMTTS required files in the add-on (for personal use only). Just copy them in "addon\synthDrivers\ibmtts" folder. Adjust the default library name in "settingsDB.py" if necessary.</li>
+<li>if the configured library path is not relative, this add-on won't update the paths in the "eci.ini" file. The driver assumes that when using absolute paths, the paths are correct in "eci.ini" and will avoid making any updates. Keep this in mind when setting the path of your libraries. If they were not correct, this could cause errors that will render NVDA speechless when you use this synthesizer.</li>
+</ul>
+<h2>Reporting issues:</h2>
+<p>If you find a security issue with some of the libraries that are compatible with this driver, please do not open a github issue nor comment it on forums before the issue is solved. Please report the issue on <a href="https://docs.google.com/forms/d/123gSqayOAsIQLx1NiI98fEqr46oiJRZ9nNq0_KIF9WU/edit">this form.</a></p>
+<p>If the issue doesn't crash the driver or the screen reader, then open an <a href="https://github.com/davidacm/NVDA-IBMTTS-Driver/issues">github issue here.</a></p>
+<h2>References.</h2>
+<p>This driver is based on the IBM tts sdk, the documentation is available on:
+<a href="http://web.archive.org/web/20191125091344/http://www.wizzardsoftware.com/docs/tts.pdf">this link</a></p>
+<p>also at the university of Columbia in
+<a href="http://www1.cs.columbia.edu/~hgs/research/projects/simvoice/simvoice/docs/tts.pdf">this link</a></p>
+<p>Or you can get a backup copy on <a href="https://github.com/david-acm/NVDA-IBMTTS-Driver">this repo</a></p>
+<p><a href="https://sourceforge.net/projects/ibmtts-sdk/">pyibmtts: Python wrapper for IBM TTS developed by Peter Parente</a></p>
+<p>See the backup files here:</p>
+<p><a href="https://cdn.jsdelivr.net/gh/davidacm/NVDA-IBMTTS-Driver/apiReference/tts.pdf">tts.pdf</a></p>
+<p>or <a href="https://cdn.jsdelivr.net/gh/davidacm/NVDA-IBMTTS-Driver/apiReference/tts.txt">tts.txt.</a></p>
+</body>
+</html>

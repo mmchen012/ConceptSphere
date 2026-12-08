@@ -429,9 +429,12 @@ WarnIfDuplicate() {
 LoadNVDA() {
     global g_NvdaDll
     for name in ["nvdaControllerClient64.dll", "nvdaControllerClient.dll"] {
-        if DllCall("LoadLibrary", "Str", A_ScriptDir "\" name, "Ptr") {
-            g_NvdaDll := SubStr(name, 1, -4)
-            return
+        for folder in [A_ScriptDir, A_ScriptDir "\..", A_ScriptDir "\..\..\..\installer"] {
+            path := folder "\" name
+            if FileExist(path) && (DllCall("LoadLibrary", "Str", path, "Ptr")) {
+                g_NvdaDll := SubStr(name, 1, -4)
+                return
+            }
         }
     }
 }

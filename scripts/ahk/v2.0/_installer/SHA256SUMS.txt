@@ -1,2 +1,0 @@
-f4ed3d32bc859ad6fc58ee34fc55a1d5c02740d785c673b40745db45c23a6a8e  Output/ConceptSphere-Tools-Setup-2.0.exe
-433d3a56c9e4a5e77c51f6f49cd43aea6f4c5a33d3427c059c2ae7abbb87706c  ConceptSphereTools-2.0.nvda-addon

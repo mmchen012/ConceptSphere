@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ca">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" type="text/css" href="../style.css" media="screen">
+<title>IBMTTS driver 26.5.1</title>
+</head>
+<body>
+<h1>Controlador IBMTTS, complement per a NVDA</h1>
+<p>Aquest complement implementa compatibilitat de NVDA amb el sintetitzador IBMTTS.
+No podem distribuir les biblioteques IBMTTS. Així que només és el conductor.
+Si voleu millorar aquest controlador, no dubteu a enviar les vostres sol·licituds de pull requests a través de GitHub!</p>
+<p>Tot i que aquest controlador és compatible amb les biblioteques d'Eloquence (ja que l'Eloquence té el mateix api que l'IBMTTS) no es recomana utilitzar l'Eloquence amb aquest controlador a causa de problemes de llicència. Abans d'utilitzar qualsevol biblioteca de síntesi amb aquest controlador, es recomana obtenir primer els drets d'ús de la llicència.</p>
+<p>Aquest controlador es va desenvolupar amb la documentació disponible per a IBMTTS, disponible públicament a la web. Vegeu la secció de referències per a més detalls.</p>
+<h2>Descarrega</h2>
+<p>L'última versió està disponible per a <a href="https://davidacm.github.io/getlatest/gh/davidacm/NVDA-IBMTTS-Driver">descarregar en aquest enllaç</a></p>
+<h2>Què és el sintetitzador IBMTTS?</h2>
+<p>ViaVoice TTS és un motor de text a veu desenvolupat per IBM, que sintetitza la representació textual del llenguatge humà en la parla.</p>
+<h2>Característiques i configuració.</h2>
+<ul>
+<li>Suport de veu, variant, entonació, to, flexió i ajust de volum.</li>
+<li>Suport de paràmetres extra com Mida del cap, Rugositat, Respiració. Crea la teva pròpia veu!</li>
+<li>Habilita o deshabilita les etiquetes de canvi de veu. Desactiva-les per a protegir-te de codis maliciosos de bromistes, activa-les per a fer moltes coses divertides amb el sintetitzador. Requereix un ajust addicional amb NVDA perquè funcioni correctament.</li>
+<li>Turbo de veu. Si el sintetitzador no et parla suficientment ràpid, a continuació, habilitar i obtenir la màxima velocitat de veu!</li>
+<li>commutació d'idioma automàtic. Deixa que el sintetitzador et llegeixi text en l'idioma correcte quan estigui marcat.</li>
+<li>filtratge complet. Aquest controlador inclou un conjunt complet de filtres per corregir fallades i altres comportaments estranys del sintetitzador.</li>
+<li>Suport per al diccionari. Aquest controlador admet la integració de paraules especials, arrels i diccionaris d'usuari d'abreviació per a cada idioma. Es poden obtenir conjunts de diccionaris preparats del <a href="https://github.com/thunderdrop/IBMTTSDictionaries">repositori de diccionari de la comunitat</a> o del <a href="https://github.com/mohamed00/AltIBMTTSDictionaries">repositori alternatiu de Mohamed00 (amb diccionaris de síntesi d'IBM)</a></li>
+</ul>
+<h3>Configuracions extra:</h3>
+<ul>
+<li>Habilita l'expansió de l'abreviatura: commuta l'expansió de les abreviatures. Tingueu en compte que desactivar aquesta opció també desactivarà l'expansió de les abreviatures especificades als diccionaris d'abreviatura proporcionats per l'usuari.</li>
+<li>Habilita la predicció de frases: si aquesta opció està activada, el sintetitzador intentarà predir on es produiran les pauses en frases basades en la seva estructura, per exemple, utilitzant paraules com "i" o "el" com a límits de frases. Si aquesta opció està desactivada, només s'aturarà si es troben comes o altres signes de puntuació.</li>
+<li>Pauses: Es tracta d'un quadre combinat amb tres opcions.</li>
+<li>No escurça: les pauses no s'escurcen en absolut, i les pauses originals d'IBMTTS s'utilitzaran en tots els casos.</li>
+<li>Escurça només al final del text: les pauses dels símbols de puntuació com ara els punts i les comes no s'escurcen, sinó que s'escurcen quan el text acaba, per exemple quan es prem NVDA+t dues vegades ràpidament per escriure la barra de títol d'una aplicació de caràcter per caràcter.</li>
+<li>Escurça totes les pauses: s'escurçaran totes les pauses, incloses les pauses de puntuació i les pauses que es produeixen al final del text.</li>
+<li>Envia sempre la configuració actual de la veu: hi ha un error al sintetitzador que ocasionalment farà que la configuració de la parla i la del to es reiniciï breument als seus valors predeterminats. La causa d'aquest problema és actualment desconeguda, però una solució és enviar contínuament la taxa de parla actual i la configuració del to. Aquesta opció s'ha d'habilitar generalment. No obstant això, s'hauria d'inhabilitar si es llegeix text que conté etiquetes de veu de cita prèvia.</li>
+<li>Taxa de mostra: canvia la qualitat del so del sintetitzador. Més útil per a IBMTTS, on establir la freqüència de mostreig a 8 kHz permet l'accés a un nou conjunt de veus.</li>
+</ul>
+<h3>Configuració de la categoria IBMTTS.</h3>
+<p>Aquest complement té la seva pròpia categoria de configuració dins de les opcions NVDA, per gestionar algunes funcionalitats internes no relacionades amb la síntesi de veu.</p>
+<ul>
+<li>Comprova automàticament si hi ha actualitzacions per a IBMTTS: Si aquesta opció està marcada, el complement comprovarà diàriament si hi ha noves versions disponibles.</li>
+<li>Comproveu si hi ha actualitzacions: comproveu manualment si hi ha actualitzacions noves del complements .</li>
+<li>Adreça de la carpeta IBMTTS: El camí per carregar la biblioteca IBMTTS. Pot ser absoluta o relativa.</li>
+<li>Nom de la biblioteca IBMTTS (dll): El nom de la biblioteca (dll). No inclou camins, només el nom amb l'extensió, típicament ".dll".</li>
+<li>Navega per la biblioteca IBMTTS... Obre un diàleg de navegació de fitxers per a cercar la biblioteca IBMTTS al sistema. Es guardarà com un camí absolut.</li>
+<li>Copia els fitxers IBMTTS en un complement (pot ser que no funcioni per a algunes distribucions IBMTTS): Si s'ha establert el camí de la biblioteca per a IBMTTS, copiarà tots els fitxers de carpeta a un complement nou anomenat eciLibraries i actualitzarà el camí actual a un camí relatiu. És molt útil en versions portàtils NVDA. Només funciona per a biblioteques que utilitzen fitxers «eci.ini» per a la informació del llenguatge de veu. Si la biblioteca utilitza el registre de Windows, aquesta opció no funcionarà.</li>
+</ul>
+<p>Nota: La funcionalitat d'actualització automàtica o manual no eliminarà els fitxers interns del complement. Si utilitzeu les vostres biblioteques en aquest lloc, podeu utilitzar aquesta funció amb seguretat. Les vostres biblioteques estaran segures.</p>
+<h2>Requisits.</h2>
+<h3>NVDA.</h3>
+<p>Necessites NVDA 2019.3 o posterior.</p>
+<h3>Biblioteques de sintetitzadors IBMTTS.</h3>
+<p>Aquest és només el controlador, heu d'obtenir les biblioteques d'un altre lloc.
+Aquest controlador admet les biblioteques lleugerament més noves que afegeixen suport per a l'idioma de l'Àsia Oriental, i té correccions específiques per a la codificació correcta del text. Però les biblioteques més antigues sense això haurien de funcionar.
+A partir de la versió 21.03A1, aquest controlador també funciona amb les biblioteques encara més noves d'IBM, en lloc de només les de SpeechWorks. S'inclou un conjunt de correccions independents per a aquestes biblioteques, i es comptabilitzen les llengües addicionals i altres diferències. Les veus Concatenatives són compatibles, i es pot accedir establint la freqüència de mostreig a 8 kHz després d'instal·lar veus. Per obtenir els millors resultats, utilitzeu la construcció de juny de 2005 d'ibmeci.dll (versió 7.0.0.0) ja que les versions més antigues poden ser inestables quan es rep text ràpidament, per exemple, desplaçant ràpidament a través d'elements en una llista. També cal tenir en compte que si esteu utilitzant biblioteques IBMTTS cantoneses o xineses de Hong Kong, és possible que vulgueu desactivar la funcionalitat ortogràfica d'ús si s'admet l'opció, per evitar que alguns caràcters d'aquests idiomes s'escriuen utilitzant el pinyin al qual es converteixen internament.</p>
+<h2>Instal·lació.</h2>
+<p>Només cal instal·lar-lo com a complement NVDA. A continuació, obriu la configuració del diàleg NVDA i establiu els fitxers de carpeta IBMTTS a la categoria IBMTTS.
+També en aquesta categoria podeu copiar els fitxers IBMTTS externs en un complement per utilitzar-los localment.</p>
+<h2>Contribuir a la traducció.</h2>
+<p>Per tal de facilitar la vostra feina, he deixat una
+<a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/IBMTTS.pot">plantilla de traducció a la branca mestra.</a></p>
+<p>Per a la documentació, he creat un fitxer anomenat <a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/docChangelog-for-translators.md">"docChangelog-for-translators.md".</a>
+Podeu utilitzar aquest fitxer per veure què s'ha canviat a la documentació i actualitzar la documentació per al vostre idioma.</p>
+<p>Si voleu traduir aquest complement a un altre idioma i no voleu obrir un compte de github o instal·lar Python i altres eines necessàries per a la traducció, feu els passos següents:</p>
+<ol>
+<li>Utilitza
+<a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/IBMTTS.pot">aquesta plantilla</a>,
+com a base per a l'idioma de destinació.</li>
+<li>Baixa
+<a href="https://poedit.net/">"poedit"</a>,
+Aquest programari us ajudarà a gestionar les cadenes de traducció.</li>
+<li>Si també voleu traduir la documentació, podeu veure els nous canvis de la documentació
+<a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/docChangelog-for-translators.md">en aquest enllaç.</a> Aquí podeu veure la <a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/readme.md">documentació en anglès completa.</a></li>
+<li>Un cop hagis acabat la traducció, pots enviar-me-la a: "dhf360".gmail.com".</li>
+</ol>
+<p>No necessitareu compilar els fitxers d'origen. Ho faré quan publiqui una nova versió del complement. Esmentaré el teu nom en el commit respectiu. Si no vols que t'esmenti, fes-m'ho saber al correu electrònic.</p>
+<p>Nota: assegureu-vos que heu utilitzat la darrera plantilla de cadenes de traducció.</p>
+<p>Aquest és un mètode alternatiu. Si vols, sempre pots anar pel camí habitual. fes un fork d'aquest repo, actualitza la traducció per al vostre idioma i envia'm un PR. Però d'aquesta manera només s'afegirà més complexitat per a tu.</p>
+<h2>Empaquetar el complement per a la seva distribució.</h2>
+<ol>
+<li>Instal·leu el Python, actualment s'utilitza el Python 3.7, però podeu utilitzar una versió més nova.</li>
+<li>Instal·leu gettext, podeu baixar una distribució per a Windows en <a href="https://mlocati.github.io/articles/gettext-iconv-windows.html">aquest enllaç.</a> Si utilitzeu Windows 64 bits, recomano <a href="https://github.com/mlocati/gettext-iconv-windows/releases/download/v0.21-v1.16/gettext0.21-iconv1.16-shared-64.exe">aquesta versió.</a></li>
+<li>(opcional però recomanable pas) crear un entorn virtual Python per a ser utilitzat per gestionar complements NVDA. A la consola, utilitzeu «python -m venv PAT".TO".FOLDER». On PATTOTO.FOLDER és el camí del teu camí desitjat per a l'entorn virtual.</li>
+<li>Si heu fet el pas 2, aneu a PAT".TO".FOLDER i dins de la carpeta scripts, executeu «activa». El nom de l'entorn s'ha de mostrar a l'indicador de la consola.</li>
+<li>Clona aquest repositori en la ruta desitjada: "git clone https://github.com/davidacm/NVDA-IBMTTS-Driver.git".</li>
+<li>En la mateixa instància de consola, aneu a la carpeta d'aquest repositori.</li>
+<li>Instal·la els requisits: «pip install -r requirements.txt».</li>
+<li>Executa l'ordre de les icones. El complement creat, si no hi ha errors, es col·loca al directori arrel d'aquest repositori.</li>
+</ol>
+<p>Un cop tanqueu la consola, l'entorn virtual es desactiva.</p>
+<h3>Empaquetar les biblioteques com un complement independent.</h3>
+<p>No es recomana incloure les biblioteques amb aquest controlador. És perquè si l'usuari actualitza el controlador des del
+<a href="https://github.com/davidacm/NVDA-IBMTTS-Driver">repositori oficial</a>,
+utilitzant l'instal·lador de complements NVDA, s'eliminarà la versió antiga, incloses les biblioteques. Una solució per a això és instal·lar les biblioteques en un complement separat.
+<a href="https://github.com/davidacm/ECILibrariesTemplate">Seguiu aquest enllaç</a>
+saber empaquetar les biblioteques en un complement separat.</p>
+<h3>Notes:</h3>
+<ul>
+<li>Si utilitzeu la funció d'actualització interna (manual o automàtica) les biblioteques no s'eliminaran encara que estiguin dins del complement.</li>
+<li>si el sintetitzador està dins del complement o a
+<a href="https://github.com/davidacm/ECILibrariesPlantilla">"eciLibraries"</a>
+complement, el controlador actualitzarà automàticament els camins de la biblioteca de l'ini. Per tant, podeu utilitzar-lo en versions portàtils NVDA.</li>
+<li>quan utilitzeu el botó «Copia fitxers IBMTTS en un complement», es crearà un complement nou. Per tant, si voleu desinstal·lar IBMTTS, haureu de desinstal·lar dos complements: «conductor d'IBMTTS» i «biblioteques Eci».</li>
+<li>les icones i les eines gettext d'aquest projecte són compatibles només amb Python 3. No funciona amb Python 2.7.</li>
+<li>Podeu posar els fitxers IBMTTS addicionals requerits al complement (només per a ús personal). Només cal copiar-los a la carpeta "addon\synthDrivers\ibmtts". Ajusta el nom de la biblioteca per defecte a «settingsDB.py» si cal.</li>
+<li>si el camí de la biblioteca configurada no és relatiu, aquest complement no actualitzarà els camins al fitxer «eci.ini». El controlador assumeix que quan s'utilitzen camins absoluts, els camins són correctes a "eci.ini" i evitaran fer cap actualització. Tingues això en compte en establir el camí de les biblioteques. Si no eren correctes, això podria causar errors que faran que NVDA no parli quan utilitzeu aquest sintetitzador.</li>
+</ul>
+<h2>Informació de problemes:</h2>
+<p>Si trobeu un problema de seguretat amb algunes de les biblioteques que són compatibles amb aquest controlador, si us plau, no obriu un problema de github ni comenteu-lo als fòrums abans de resoldre el problema. Informeu del problema en <a href="https://docs.google.com/forms/d/123gSqayOAsIQLx1NiI98fEqr46oiJRZ9nNq0">aquest formulari.</a>KIF9WU/edit)</p>
+<p>Si el problema no falla al controlador o al lector de pantalla, obriu aquí un <a href="https://github.com/davidacm/NVDA-IBMTTS-Driver/issues">problema de Github.</a></p>
+<h2>Referències.</h2>
+<p>Aquest controlador es basa en l'IBM tts sdk, la documentació està disponible a:
+<a href="http://web.archive.org/web/20191125091344/http://www.wizzardsoftware.com/docs/tts.pdf">aquest enllaç</a></p>
+<p>també a la universitat de Columbia
+<a href="http://www1.cs.columbia.edu/">aquest enllaç</a>hgs/research/projects/simvoice/simvoice/docs/tts.pdf)</p>
+<p>O podeu obtenir una còpia de seguretat a <a href="https://github.com/david-acm/NVDA-IBMTTS-Driver">aquest dipòsit</a></p>
+<p><a href="https://sourceforge.net/projects/ibmtts-sdk/">pyibmtts: embolcall de Python per a IBM TTS desenvolupat per Peter Parente</a></p>
+<p>Vegeu els fitxers de còpia de seguretat aquí:</p>
+<p><a href="https://cdn.jsdelivr.net/gh/davidacm/NVDA-IBMTTS-Driver/apiReference/tts.pdf">tts.pdf</a></p>
+<p>o <a href="https://cdn.jsdelivr.net/gh/davidacm/NVDA-IBMTTS-Driver/apiReference/tts.txt">tts.txt.</a></p>
+</body>
+</html>

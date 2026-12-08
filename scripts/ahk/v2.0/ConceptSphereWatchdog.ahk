@@ -469,9 +469,12 @@ PlayBuf(buf) {
 LoadNVDA() {
     global g_Nvda
     for name in ["nvdaControllerClient64.dll", "nvdaControllerClient.dll"] {
-        if g_Nvda := DllCall("LoadLibrary", "Str", A_ScriptDir "\" name, "Ptr") {
-            Log("NVDA controller client loaded: " name)
-            return
+        for folder in [A_ScriptDir, A_ScriptDir "\..", A_ScriptDir "\..\..\..\installer"] {
+            path := folder "\" name
+            if FileExist(path) && (g_Nvda := DllCall("LoadLibrary", "Str", path, "Ptr")) {
+                Log("NVDA controller client loaded: " name)
+                return
+            }
         }
     }
     Log("no NVDA controller client beside the script; tones only")

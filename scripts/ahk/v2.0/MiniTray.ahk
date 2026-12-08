@@ -57,7 +57,7 @@ SetTitleMatchMode 2
 ;     tooltip/accessibility name and the
 ;     tooltip is the only text a screen reader announces on the icon. ---------
 global APP_NAME  := "MiniTray"
-global APP_VERSION := "2.59"
+global APP_VERSION := "2.60"
 global INI_DIR   := A_AppData "\" APP_NAME          ; per-user, always writable
 global INI_FILE  := INI_DIR "\MiniTray.ini"
 global OLD_INI   := A_ScriptDir "\MiniTray.ini"     ; pre-move location, migrated once
@@ -137,6 +137,11 @@ global g_Cfg      := Map()      ; parsed [__MiniTray__]
 global g_WindowShortcuts := Map() ; active, normalized action -> shortcut
 global g_ShortcutLearning := 0     ; one owned, bounded keyboard capture
 global g_TeamsPairBusy := false
+global g_TeamsHideTitle := 0
+global TEAMS_HIDE_TITLE_MIN_MS := 525   ; allow the delayed compact-view/focus event
+global TEAMS_HIDE_TITLE_IDLE_MS := 240  ; debounce late activity in this handoff
+global TEAMS_HIDE_TITLE_MAX_MS := 1100
+global TEAMS_HIDE_MODE_TAIL_MS := 400   ; the add-on itself defers the title packet
 global g_Hidden   := []         ; [{hwnd, pid, proc, title, how}] oldest first
 global g_PendingRestores := Map() ; hwnd -> explicit restore request awaiting owner recovery
 global g_PendingRestoreTimerActive := false
@@ -800,7 +805,14 @@ SpeakUnableToHideWindow(alreadyQuiet := false) {
 ; Protected MiniTray status phrases are serialized by conceptSphereQuiet.
 ; Controller-level cancellation is avoided for those phrases because it cannot
 ; distinguish ordinary NVDA speech from a MiniTray result already in progress.
-NvdaDllPath() => A_ScriptDir "\nvdaControllerClient64.dll"
+NvdaDllPath() {
+    for folder in [A_ScriptDir, A_ScriptDir "\..", A_ScriptDir "\..\..\..\installer"] {
+        path := folder "\nvdaControllerClient64.dll"
+        if FileExist(path)
+            return path
+    }
+    return A_ScriptDir "\nvdaControllerClient64.dll"
+}
 
 Announce(text, cancel := true) {
     global g_Cfg
@@ -1372,6 +1384,8 @@ HandleEvent(ev, hwnd) {
     global EV_FOREGROUND, EV_MOVESIZEEND, EV_MINIMIZESTART, EV_NAMECHANGE
     global g_Restoring, g_ForegroundRuleHwnd, g_ForegroundRuleUntil
 
+    if (ev = EV_FOREGROUND)
+        NoteTeamsHideTitleActivity()
     if TeamsCaptureCompanion(hwnd)
         return
 
@@ -2265,7 +2279,8 @@ TryHideTeamsMeetingPair(hwnd) {
     committed := false
     try {
         StartQuiet()
-        modeToken := BeginNvdaModeGuard()
+        ; Cover the bounded compact-window settle as well as the first handoff.
+        modeToken := BeginNvdaModeGuard(2500)
         RememberNvdaFocus(hwnd, info.pid)
         originalFocus := 0
         try originalFocus := ControlGetFocus("ahk_id " hwnd)
@@ -2304,9 +2319,9 @@ TryHideTeamsMeetingPair(hwnd) {
             FocusDesktop()
         if IsObject(g_FocusBridgeGui)
             try g_FocusBridgeGui.Hide()
-        missing := Max(0, bars.Length - hidden.Length)
-        SayDeferredHideFinal(main.title (missing ? " hidden; compact view could not be hidden" : " hidden"), 1200)
         FinalizeSingleHideState()
+        QueueTeamsHideTitle(main, bars, modeToken)
+        modeToken := 0 ; the deferred title now owns the guard
         ; Teams can create its compact bar after hiding the full meeting.
         ; The SHOW event is primary; bounded retries cover a missing event.
         for delay in [60, 180, 500, 1200]
@@ -2340,6 +2355,76 @@ TryHideTeamsMeetingPair(hwnd) {
     }
 }
 
+; Announce once, after both the Win32 focus handoff and any late appearance
+; of the compact view. A new MiniTray action can supersede this short wait.
+QueueTeamsHideTitle(parent, bars, modeToken) {
+    global g_TeamsHideTitle, TEAMS_HIDE_TITLE_MIN_MS, TEAMS_HIDE_TITLE_MAX_MS
+    now := A_TickCount
+    g_TeamsHideTitle := {parent: parent, bars: bars, token: modeToken
+        , lastActivity: now, earliest: now + TEAMS_HIDE_TITLE_MIN_MS
+        , deadline: now + TEAMS_HIDE_TITLE_MAX_MS}
+    SetTimer(FlushTeamsHideTitle, -TEAMS_HIDE_TITLE_MIN_MS)
+}
+
+NoteTeamsHideTitleActivity() {
+    global g_TeamsHideTitle
+    if g_TeamsHideTitle
+        g_TeamsHideTitle.lastActivity := A_TickCount
+}
+
+CancelTeamsHideTitle() {
+    global g_TeamsHideTitle
+    if !g_TeamsHideTitle
+        return
+    token := g_TeamsHideTitle.token
+    g_TeamsHideTitle := 0
+    SetTimer(FlushTeamsHideTitle, 0)
+    if token
+        EndNvdaModeGuard(token)
+}
+
+FlushTeamsHideTitle(*) {
+    global g_TeamsHideTitle, g_TeamsPairBusy, g_Hidden
+    global TEAMS_HIDE_TITLE_IDLE_MS, TEAMS_HIDE_MODE_TAIL_MS
+    if !(pending := g_TeamsHideTitle)
+        return
+    parent := pending.parent
+    i := FindHidden(parent.hwnd)
+    if (!i || g_Hidden[i] != parent || parent.teamsRestoring || !WindowMatchesRecord(parent)
+            || DllCall("User32\IsWindowVisible", "Ptr", parent.hwnd)) {
+        EndQuiet()
+        return
+    }
+    now := A_TickCount
+    ready := Max(pending.earliest, pending.lastActivity + TEAMS_HIDE_TITLE_IDLE_MS)
+    if (g_TeamsPairBusy || GetKeyState("Ctrl", "P"))
+        ready := Max(ready, now + 40)
+    remaining := Min(ready, pending.deadline) - now
+    if (remaining > 0) {
+        SetTimer(FlushTeamsHideTitle, -remaining)
+        return
+    }
+    ; Claim the announcement before sending it. Late companion captures still
+    ; update this same tray entry, but cannot schedule a second announcement.
+    g_TeamsHideTitle := 0
+    try {
+        missing := false
+        for hwnd in pending.bars {
+            if DllCall("User32\IsWindowVisible", "Ptr", hwnd)
+                    && (info := TeamsMeetingWindowInfo(hwnd))
+                    && info.pid = parent.pid && info.key = parent.teamsKey {
+                missing := true
+                break
+            }
+        }
+        SayDeferredHideFinal(parent.title
+            (missing ? " hidden; compact view could not be hidden" : " hidden"), 1200)
+    } finally {
+        if pending.token
+            SetTimer(EndNvdaModeGuard.Bind(pending.token), -TEAMS_HIDE_MODE_TAIL_MS)
+    }
+}
+
 TeamsCaptureCompanion(hwnd) {
     global g_Hidden, g_TeamsPairBusy, g_Restoring
     if (g_TeamsPairBusy || g_Restoring)
@@ -2356,6 +2441,7 @@ TeamsCaptureCompanion(hwnd) {
         g_TeamsPairBusy := true
         try {
             member := TeamsHideMember(hwnd, info)
+            NoteTeamsHideTitleActivity()
             if !member
                 return false
             for index, previous in parent.teamsCompanions {
@@ -4649,6 +4735,7 @@ MoveHiddenProcessGroup(proc, direction) {
 ;   and NVDA reads it out.
 StartQuiet(maxMs := 0, cancelCurrent := true) {
     global g_QuietUntil, QUIET_MAX, QUIET_CHUNK, QUIET_REFRESH, g_Cfg
+    CancelTeamsHideTitle()
     ; A previous privileged-announcement tail may still have an EndQuiet timer.
     ; Cancel it before arming a new transaction, or a rapid second Shift+Escape
     ; could have its quiet window closed by the first transaction's timer.
@@ -4676,6 +4763,7 @@ StartQuiet(maxMs := 0, cancelCurrent := true) {
 ; closes it, or close it here.
 EndQuiet() {
     global g_QuietUntil
+    CancelTeamsHideTitle()
     SetTimer(EndQuiet, 0)
     if (!g_QuietUntil)
         return

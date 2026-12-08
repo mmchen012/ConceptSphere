@@ -1,0 +1,12 @@
+﻿<!doctype html><html><body><p><strong>Version 0.4.8:</strong> both IBM/Latin and 32-bit SAPI5/CJK chunks now require their exact private completion marker followed by that backend's done-speaking notification before the routed queue advances. New speech interrupts only the currently active backend, with a 90 ms settle window, while retaining the 90 ms Latin↔CJK handoff gaps.</p><p><strong>Version 0.4.4:</strong> fixes trailing speech chunks being stranded when the native 32-bit SAPI5 proxy reports completion during the stale-event guard. Early completion is deferred for the same speech generation and replayed after the guard, preserving announcements such as &quot;heading, level 4&quot; while keeping the 80 ms post-CJK pause.</p><p><strong>Version 0.4.3:</strong> adds a fixed 80 ms pause after each completed CJK speech chunk before the next chunk starts.</p><p><strong>Version 0.4.2:</strong> changes the CJK backend to prefer NVDA 2026's native 32-bit SAPI5 synth-host proxy instead of the custom PowerShell bridge. This gives CJK speech the same start, cancel, index, and done-speaking lifecycle as NVDA's built-in 32-bit SAPI5 driver. If the native proxy is unavailable, the compatibility bridge now runs explicitly in STA mode and pumps Windows messages while asynchronous SAPI speech is active.</p><h1>Dual IBM TTS / SAPI5</h1><p>Version 0.3.3 reduces the cross-synth handoff delay by another 30 ms and fixes number routing so the “Speak numbers with Latin / IBM TTS” setting is authoritative.</p><p>Use NVDA menu &gt; Tools &gt; Dual IBM TTS / SAPI5: Configure CJK voice... to choose the CJK SAPI5 voice, rate, pitch, volume, and number routing.</p></body></html>
+<h2>0.5.2</h2>
+<ul>
+<li>Heading navigation now speaks <code>heading level &lt;n&gt; &lt;content&gt;</code> before surrounding context.</li>
+<li>Heading replacements release completed cancel barriers sooner after backend done.</li>
+<li>Author ID to CJK display-name boundaries use a 260 ms drain gap.</li>
+</ul>
+<h2>0.5.1</h2>
+<ul>
+<li>Heading speech is normalized before routing so browse-mode headings speak as <code>heading 4 &lt;content&gt;</code>.</li>
+<li>Added punctuation pauses: comma <code>,</code>/<code>，</code> 1105 ms; colon <code>:</code>/<code>：</code> 120 ms; period <code>.</code>/<code>。</code> 130 ms.</li>
+</ul>

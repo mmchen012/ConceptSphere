@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<title>Timestamp Speaker</title>
+</head>
+<body>
+	<h1>Timestamp Speaker</h1>
+	<p>
+		Timestamp Speaker changes timestamp-shaped text in NVDA speech into a
+		natural English date and 12-hour time. It changes speech only; displayed
+		text, copied text, and braille output are not modified.
+	</p>
+	<p>
+		For example, <code>2026-09-07_19-56-18</code> is spoken as
+		“Monday, 7:56 PM, September 7, 2026”. Hours have no leading zero;
+		minutes retain two digits (for example, “9:05 AM”). Seconds and fractional seconds
+		are validated but omitted from speech; the minute is not rounded.
+		Explicit timezone suffixes remain spoken, without converting the time.
+	</p>
+	<p>
+		Dates without a time are also recognized: <code>20260911</code> and
+		<code>2026-09-11</code> are spoken as “Friday, September 11, 2026”.
+	</p>
+	<h2>Recognized forms</h2>
+	<ul>
+		<li>Date-only <code>yyyyMMdd</code> and year-first dates using hyphens, slashes, periods, or underscores</li>
+		<li><code>yymmddHHMMSS</code></li>
+		<li><code>yyyyMMddHHmmss</code></li>
+		<li><code>yymmdd-HHMMSS</code> and <code>yyyyMMdd-HHmmss</code></li>
+		<li><code>yyyy-mm-dd_HH-MM-SS</code></li>
+		<li>Year-first variants using hyphens, slashes, periods, or underscores for the date</li>
+		<li>Time variants using colons, hyphens, periods, or underscores</li>
+		<li>ISO-style separators such as a space or <code>T</code></li>
+		<li>Optional fractional seconds, AM/PM, <code>Z</code>, or numeric UTC offsets</li>
+		<li>Unambiguous year-last dates, such as <code>12/31/2026 19:56:18</code> or <code>31/12/2026 19:56:18</code></li>
+	</ul>
+	<p>
+		Ambiguous year-last dates such as <code>09/07/2026 19:56:18</code> are
+		left unchanged. Invalid dates, Unix epoch values, time-only values, and
+		two-digit-year date-only values are also left unchanged. Valid eight-digit
+		year-first dates are recognized even in filenames; an eight-digit number
+		that is also a valid date will therefore be spoken as a date.
+	</p>
+	<p>
+		Two-digit years 00 through 68 mean 2000 through 2068. Years 69 through
+		99 mean 1969 through 1999.
+	</p>
+	<h2>Version 0.1.3</h2>
+	<p>Added a comma after the weekday in timestamps.</p>
+	<h2>Version 0.1.2</h2>
+	<p>Removed the leading zero from the spoken 12-hour clock hour.</p>
+	<h2>Version 0.1.1</h2>
+	<ul>
+		<li>Speech order is weekday, HH:MM AM/PM, month, day of month, and year.</li>
+		<li>Seconds are no longer spoken.</li>
+		<li>Added compact and separated year-first dates without a time.</li>
+	</ul>
+</body>
+</html>

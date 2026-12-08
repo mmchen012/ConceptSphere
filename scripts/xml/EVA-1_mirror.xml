@@ -1,11 +1,11 @@
 ﻿<?xml version="1.0" encoding="UTF-8" ?>
-<mf_config mfver="6.0.508 (x64)" sysname="EVA-1" winver="6.2.9200  (x64)">
+<mf_config mfver="6.1.528 (x64)" sysname="EVA-1" winver="10.0.26300  (x64)">
    <global_options>
       <options />
       <logdays>15</logdays>
       <taskPriority>normal</taskPriority>
       <maxLogCount>500</maxLogCount>
-      <hotKey>Ctrl+Alt+M</hotKey>
+      <hotKey />
       <langFile>english.lng</langFile>
       <remote_server>
          <bindAddr>None</bindAddr>
@@ -15,48 +15,91 @@
    </global_options>
    <excluded_files>
       <file>
-         <path incSub="yes">C:\WINDOWS\temp</path>
+         <path>C:\Windows\temp</path>
          <fileType>*.*</fileType>
       </file>
       <file>
-         <path incSub="yes">C:\Users\*\AppData\Local\Temp</path>
+         <path>C:\Users\*\AppData\Local\Temp</path>
          <fileType>*.*</fileType>
       </file>
       <file>
-         <path incSub="yes">C:\Users\*\AppData\Local\Microsoft\Windows\Temporary Internet Files</path>
+         <path>C:\Users\*\AppData\Local\Microsoft\Windows\Temporary Internet Files</path>
          <fileType>*.*</fileType>
       </file>
    </excluded_files>
    <storage_list>
       <storage_info id="1" type="drive">
-         <hostName fsName="NTFS" volId="0x985b7616">D:</hostName>
-         <label>ATOM-4_DATA</label>
+         <hostName fsName="NTFS" volId="0xb045a596">D:</hostName>
+         <label>DATA</label>
       </storage_info>
-      <storage_info id="2" type="drive">
-         <hostName fsName="NTFS" volId="0x7c01aeab">C:</hostName>
-         <label>ATOM-4_OS</label>
+      <storage_info id="3" type="drive">
+         <hostName fsName="exFAT" volId="0x1244f30b">X:</hostName>
+         <label>Extreme-PRO</label>
+      </storage_info>
+      <storage_info id="4" type="drive">
+         <hostName fsName="exFAT" volId="0x1ca4e35b">\\?\Volume{3d421947-d696-11f1-b5db-005056c00008}</hostName>
+         <label>CS</label>
+      </storage_info>
+      <storage_info id="5" type="drive">
+         <hostName fsName="NTFS" volId="0xfe15ff">C:</hostName>
+         <label>I.Q.O.S.</label>
       </storage_info>
    </storage_list>
    <mirror_list>
       <mirror_info>
-         <src_path storId="1">Virtual_Machines</src_path>
-         <mirror_path storId="1">Dropbox\Public\Virtual_Machines</mirror_path>
-         <arcvBaseName>Virtual_Machines</arcvBaseName>
-         <arcvFormat>7z</arcvFormat>
-         <optFlags>opSyncPeriodic opSyncIndependently opSyncMultiThread opDelUnmatch opKeepSnapshot opIncSubAll opExcludeLinks</optFlags>
-         <syncTimeInterval timeUnit="day">1</syncTimeInterval>
-         <snapshotCount>1</snapshotCount>
-      </mirror_info>
-      <mirror_info>
          <src_path storId="1">Profiles</src_path>
          <mirror_path storId="1">Dropbox\Private\Profiles</mirror_path>
-         <optFlags>opSyncInstant opSyncIndependently opSyncMultiThread opSyncBidirectional opIncSubAll opExcludeLinks</optFlags>
+         <arcvBaseName>Profiles</arcvBaseName>
+         <arcvFormat>7z</arcvFormat>
+         <optFlags>opSyncStartup opSyncShutdown opSyncIndependently opSyncMultiThread opSyncDelete opReplaceNewer opIncSubAll opExcludeLinks</optFlags>
+         <syncTimeInterval timeUnit="min">1</syncTimeInterval>
+         <copyDiffBlockSize sizeUnit="KB">0</copyDiffBlockSize>
       </mirror_info>
       <mirror_info>
-         <src_path storId="1">Dropbox\Private\.mirrors\FortiClient</src_path>
-         <mirror_path storId="2">Users\michael\AppData\Roaming\FortiClient</mirror_path>
-         <optFlags>opSyncPeriodic opSyncIndependently opSyncMultiThread opIncSubAll opExcludeLinks</optFlags>
-         <syncTimeInterval timeUnit="day">1</syncTimeInterval>
+         <src_path storId="1">Dropbox\Deploy</src_path>
+         <mirror_path storId="3">Deploy</mirror_path>
+         <optFlags>opSyncInstant opSyncPeriodic opSyncIndependently opSyncMultiThread opIncSubAll opExcludeLinks</optFlags>
+         <copyDiffBlockSize sizeUnit="KB">0</copyDiffBlockSize>
+      </mirror_info>
+      <mirror_info>
+         <src_path storId="1">Dropbox\Private\ConceptSphere</src_path>
+         <mirror_path storId="4">ConceptSphere</mirror_path>
+         <optFlags>opSyncInstant opSyncPeriodic opSyncIndependently opSyncMultiThread opIncSubAll opExcludeLinks</optFlags>
+         <copyDiffBlockSize sizeUnit="KB">0</copyDiffBlockSize>
+      </mirror_info>
+      <mirror_info>
+         <src_path storId="1">Dropbox\Private\AI\AboutEuna</src_path>
+         <mirror_path storId="3">AboutEuna</mirror_path>
+         <optFlags>opSyncInstant opSyncIndependently opSyncMultiThread opIncSubAll opExcludeLinks</optFlags>
+         <copyDiffBlockSize sizeUnit="KB">0</copyDiffBlockSize>
+      </mirror_info>
+      <mirror_info>
+         <src_path storId="1">Dropbox\Public\AI\AboutEunie</src_path>
+         <mirror_path storId="3">AboutEunie</mirror_path>
+         <optFlags>opSyncInstant opSyncIndependently opSyncMultiThread opIncSubAll opExcludeLinks</optFlags>
+         <copyDiffBlockSize sizeUnit="KB">0</copyDiffBlockSize>
+      </mirror_info>
+      <mirror_info>
+         <src_path storId="1">Git</src_path>
+         <mirror_path storId="1">Dropbox\Research\Git</mirror_path>
+         <arcvBaseName>Git</arcvBaseName>
+         <arcvFormat>7z</arcvFormat>
+         <optFlags>opSyncInstant opSyncIndependently opSyncMultiThread opSyncDelete opSkipNewer opDelUnmatch opDelEmptySub opIncSubAll opIncExtList opExcludeLinks</optFlags>
+         <syncTimeInterval timeUnit="hour">1</syncTimeInterval>
+      </mirror_info>
+      <mirror_info>
+         <src_path storId="1">Dropbox\Research</src_path>
+         <mirror_path storId="3">Research</mirror_path>
+         <optFlags>opSyncInstant opSyncStartup opSyncShutdown opSyncIndependently opSyncMultiThread opIncSubAll opExcludeLinks</optFlags>
+      </mirror_info>
+      <mirror_info>
+         <src_path storId="5">Users\michael\AppData\Roaming\nvda\addons</src_path>
+         <mirror_path storId="1">Dropbox\Private\ConceptSphere\scripts\py\nvda_addon</mirror_path>
+         <arcvBaseName>addons</arcvBaseName>
+         <arcvFormat>7z</arcvFormat>
+         <optFlags>opSyncInstant opSyncPeriodic opSyncIndependently opSyncMultiThread opSyncDelete opReplaceNewer opDelExclude opDelUnmatch opDelEmptySub opIncSubAll opExcludeLinks</optFlags>
+         <subList>{"path":"AtlasIdeNvda"}</subList>
+         <extList>{"file":"tbpLastNotif.pickle"}</extList>
       </mirror_info>
    </mirror_list>
 </mf_config>

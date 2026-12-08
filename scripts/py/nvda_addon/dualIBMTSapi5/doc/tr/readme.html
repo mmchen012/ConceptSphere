@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" type="text/css" href="../style.css" media="screen">
+<title>IBMTTS driver 26.5.1</title>
+</head>
+<body>
+<h1>IBMTTS sürücüsü, NVDA için eklenti</h1>
+<p>Bu eklenti, NVDA ile IBMTTS sentezleyicisi arasında uyumluluk sağlar.
+IBMTTS kütüphanelerini dağıtamıyoruz. Bu nedenle bu sadece sürücüdür.
+Bu sürücüyü geliştirmek isterseniz, Çekme isteklerinizi göndermekten çekinmeyin!</p>
+<p>Bu sürücü Eloquence kütüphaneleriyle uyumludur (çünkü Eloquence, IBMTTS ile aynı API’ye sahiptir) ancak lisans sorunları nedeniyle bu sürücüyle Eloquence kullanılması önerilmez. Bu sürücüyle herhangi bir sentez kütüphanesi kullanmadan önce, öncelikle kullanım lisansı haklarını almanız önerilir.</p>
+<p>Bu sürücü, web üzerinde herkese açık olarak bulunan IBMTTS dokümantasyonu kullanılarak geliştirilmiştir. Daha fazla ayrıntı için referanslar bölümüne bakın.</p>
+<h2>İndirme.</h2>
+<p>En son sürüm şu bağlantıdan indirilebilir:<br />
+<a href="https://davidacm.github.io/getlatest/gh/davidacm/NVDA-IBMTTS-Driver">Sürücüyü bu bağlantıdan indirebilirsiniz.</a></p>
+<h2>IBMTTS sentezleyicisi nedir?</h2>
+<p>ViaVoice TTS, IBM tarafından geliştirilmiş bir metin-konuşma motorudur ve insan dilinin metinsel temsilini konuşmaya dönüştürür.</p>
+<h2>Özellikler ve ayarlar.</h2>
+<ul>
+<li>Ses, varyant, hız, perde, tonlama ve ses seviyesi ayarlarını destekler.</li>
+<li>Ek kafa boyutu, pürüzlülük, nefeslilik parametre ayarlarını destekler. Kendi sesinizi oluşturun!</li>
+<li>Ters tırnak ses etiketlerini etkinleştir veya devre dışı bırak. Şakacılardan gelebilecek kötü amaçlı kodlardan korunmak için devre dışı bırakın, sentezleyici ile birçok eğlenceli şey yapmak için etkinleştirin. Ancak düzgün çalışması için NVDA’da bazı ek ayarlamalar gerekir.</li>
+<li>Hız artırma. Sentezleyici sizin için çok hızlı konuşmuyorsa, bunu etkinleştirin ve maksimum ses hızını elde edin!</li>
+<li>Otomatik dil değiştirme. İşaretlendiğinde metni doğru dilde okumasını sağlayın.</li>
+<li>Kapsamlı filtreleme. Bu sürücü, çökmeleri ve sentezleyicinin diğer garip davranışlarını düzeltmek için kapsamlı bir filtre seti içerir.</li>
+<li>Sözlük desteği. Bu sürücü, her dil için özel kelimeler, kökler ve kısaltmalar için kullanıcı sözlüklerinin entegrasyonunu destekler. Hazır sözlük setleri <a href="https://github.com/eigencrow/IBMTTSDictionaries">the community dictionary repository</a> veya <a href="https://github.com/mohamed00/AltIBMTTSDictionaries">mohamed00's alternative repository (with IBM synth dictionaries)</a> adreslerinden elde edilebilir.</li>
+</ul>
+<h3>Ek ayarlar:</h3>
+<ul>
+<li>Kısaltma genişletmeyi etkinleştir: kısaltmaların genişletilmesini açıp kapatır. Bu seçeneği devre dışı bırakmanın, kullanıcı tarafından sağlanan kısaltma sözlüklerinde belirtilen kısaltmaların genişletilmesini de devre dışı bırakacağını unutmayın.</li>
+<li>Cümle tahminini etkinleştir: bu seçenek etkinleştirildiğinde, sentezleyici cümle yapısına göre duraklamaların nerede olacağını tahmin etmeye çalışır; örneğin "and" veya "the" gibi kelimeleri ifade sınırları olarak kullanarak. Bu seçenek kapalıysa, yalnızca virgül veya benzeri noktalama işaretleriyle karşılaşıldığında duraklar.</li>
+<li>Duraklamalar: Bu üç seçeneğe sahip bir açılır kutudur.</li>
+<li>Kısaltma yapma: duraklamalar hiçbir şekilde kısaltılmaz ve her durumda IBMTTS’in orijinal duraklamaları kullanılır.</li>
+<li>Sadece metin sonunda kısalt: nokta ve virgül gibi noktalama işaretlerinin duraklamaları kısaltılmaz, ancak metin sona erdiğinde kısaltılır; örneğin NVDA+t tuşuna hızlıca iki kez basarak bir uygulamanın başlık çubuğunu harf harf hecelemek gibi durumlarda.</li>
+<li>Tüm duraklamaları kısalt: noktalama duraklamaları ve metin sonundaki duraklamalar dahil tüm duraklamalar kısaltılır.</li>
+<li>Her zaman mevcut konuşma ayarlarını gönder: sentezleyicide konuşma ve perde ayarlarının zaman zaman kısa süreliğine varsayılan değerlere sıfırlanmasına neden olan bir hata vardır. Bu sorunun nedeni şu anda bilinmemektedir, ancak geçici çözüm olarak mevcut konuşma hızı ve perde ayarlarını sürekli göndermektir. Bu seçenek genellikle etkinleştirilmelidir. Ancak ters tırnak ses etiketleri içeren metinler okunurken devre dışı bırakılmalıdır.</li>
+<li>Örnekleme oranı: sentezleyicinin ses kalitesini değiştirir. Özellikle IBMTTS için kullanışlıdır; örnekleme oranını 8 kHz olarak ayarlamak yeni bir ses setine erişim sağlar.</li>
+</ul>
+<h3>IBMTTS kategori ayarları.</h3>
+<p>Bu eklenti, NVDA Ayarlar iletişim kutusu içinde, konuşma senteziyle ilgili olmayan bazı dahili işlevleri yönetmek için kendi ayar kategorisine sahiptir.</p>
+<ul>
+<li>IBMTTS için güncellemeleri otomatik Denetle: Bu seçenek işaretliyse, eklenti her gün yeni sürümleri denetler.</li>
+<li>Güncellemeleri Denetle düğmesi: Yeni eklenti güncellemelerini elle denetler.</li>
+<li>IBMTTS klasör adresi: IBMTTS kütüphanesini yüklemek için yol. Mutlak veya göreli olabilir.</li>
+<li>IBMTTS kütüphane adı (dll): Kütüphanenin adı (dll). Yol eklemeyin, sadece uzantıyla birlikte adı yazın, genellikle ".dll".</li>
+<li>IBMTTS kütüphanesi için gözat... Sistem üzerinde IBMTTS kütüphanesini aramak için dosya seçme penceresi açar. Mutlak yol olarak kaydedilir.</li>
+<li>IBMTTS dosyalarını bir eklentiye kopyala (bazı IBMTTS dağıtımlarında çalışmayabilir): IBMTTS için kütüphane yolu ayarlanmışsa, tüm klasör dosyalarını eciLibraries adlı yeni bir eklentiye kopyalar ve mevcut yolu göreli bir yol olarak günceller. NVDA’nın taşınabilir sürümlerinde çok kullanışlıdır. Yalnızca ses dil bilgileri için "eci.ini" dosyalarını kullanan kütüphanelerle çalışır. Kütüphane Windows kayıt defterini kullanıyorsa bu seçenek çalışmaz.</li>
+</ul>
+<p>Not: Otomatik veya manuel güncelleme işlevi eklentinin dahili dosyalarını kaldırmaz. Kütüphanelerinizi bu konumda kullanıyorsanız, bu işlevi güvenle kullanabilirsiniz. Kütüphaneleriniz güvende olacaktır.</p>
+<h2>64-bit Uyumluluk &amp; Mimari</h2>
+<p><strong>NVDA 2026</strong> ile birlikte ekran okuyucu 64-bit Python yorumlayıcısına geçmiştir. Yerel 64-bit IBMTTS kütüphaneleri mevcut olmadığından, 64-bit Python ortamı ile mevcut 32-bit IBMTTS kütüphaneleri arasında köprü kurmak için özel bir uyumluluk katmanı uygulanmıştır.</p>
+<h3>Uygulama Ayrıntıları</h3>
+<p>Sorunsuz entegrasyon sağlamak için sürücü aşağıdaki mimariyi kullanır:</p>
+<ul>
+<li><strong>32-bit DLL Host:</strong> Özel bir Rust 32-bit host, 64-bit süreçler için köprü görevi görür. Bu host gerekli <code>eci.dll</code> dosyasını dinamik olarak yükleyebilir.</li>
+<li><strong>Süreçler Arası İletişim (IPC):</strong></li>
+<li><strong>Fonksiyon Çağrıları:</strong> İletişim, mesaj modunda <strong>overlapped named pipes</strong> aracılığıyla sağlanır.</li>
+<li><strong>Ses Akışı:</strong> Yüksek performanslı ses veri aktarımı, süreçler arasında okuma/yazma işlemlerini sinyallemek için senkronizasyon olayları kullanılarak <strong>paylaşılan bellek</strong> üzerinden yönetilir.</li>
+<li><strong>Çalıştırma:</strong> Host süreci <code>rundll32</code> kullanılarak başlatılır.</li>
+<li><strong>Python Proxy:</strong> Python tabanlı bir proxy, standart <code>eci.dll</code> yerine geçer. Host uç noktalarıyla iletişim kurar ve ses akışını doğrudan paylaşılan bellekten işler.</li>
+<li><strong>Dinamik Yükleme:</strong> Sürücü ortamı otomatik algılar. Proxy yalnızca <strong>NVDA 64-bit</strong> altında başlatılır; <strong>NVDA 32-bit</strong> altında orijinal <code>eci.dll</code> yerel olarak yüklenir.</li>
+</ul>
+<h3>32 bit host bridge</h3>
+<p>32-bit host’un uygulama ayrıntıları için şu depoya bakın:
+<a href="https://github.com/davidacm/ibmtts-host32-bridge">ibmtts-host32-bridge</a></p>
+<h2>Gereksinimler.</h2>
+<h3>NVDA.</h3>
+<p>NVDA 2019.3 veya daha yenisine ihtiyacınız var.</p>
+<h3>IBMTTS sentezleyici kütüphaneleri.</h3>
+<p>Bu sadece sürücüdür, kütüphaneleri başka bir yerden edinmeniz gerekir.
+Bu sürücü, Doğu Asya dil desteği ekleyen biraz daha yeni kütüphaneleri destekler ve metnin doğru kodlanması için özel düzeltmeler içerir. Ancak bu özelliklere sahip olmayan eski kütüphaneler de çalışmalıdır.
+21.03A1 sürümünden itibaren bu sürücü, sadece SpeechWorks kütüphaneleriyle değil, IBM’in daha yeni kütüphaneleriyle de çalışır. Bu kütüphaneler için bağımsız düzeltmeler eklenmiştir ve ek diller ile diğer farklar dikkate alınmıştır. Concatenative sesler desteklenir ve sesler kurulduktan sonra örnekleme oranı 8 kHz olarak ayarlanarak erişilebilir. En iyi sonuçlar için ibmeci.dll’in Haziran 2005 derlemesini (sürüm 7.0.0.0) kullanın; daha eski sürümler, örneğin listede hızlı gezinirken olduğu gibi metin hızlı geldiğinde kararsız olabilir. Ayrıca Hong Kong Kantoncası veya Çince IBMTTS kütüphanelerini kullanıyorsanız, bazı karakterlerin içsel olarak dönüştürüldüğü pinyin ile hecelenmesini önlemek için, destekleniyorsa “yazım işlevini kullan” seçeneğini devre dışı bırakmak isteyebilirsiniz.</p>
+<h2>Kurulum.</h2>
+<p>NVDA eklentisi olarak yükleyin. Ardından NVDA ayarlarını açın ve IBMTTS kategorisinde IBMTTS klasör dosyalarını ayarlayın.
+Ayrıca bu kategoride harici IBMTTS dosyalarını bir eklentiye kopyalayarak yerel olarak da kullanabilirsiniz.</p>
+<h2>Çeviriye katkıda bulunma.</h2>
+<p>İşinizi kolaylaştırmak için master dalında bir
+<a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/IBMTTS.pot">translation template in the master branch.</a></p>
+<p>Dokümantasyon için <a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/docChangelog-for-translators.md">"docChangelog-for-translators.md".</a> adlı bir dosya oluşturdum.
+Bu dosyayı kullanarak dokümantasyonda nelerin değiştiğini görebilir ve kendi diliniz için güncelleyebilirsiniz.</p>
+<p>Bu eklentiyi başka bir dile çevirmek istiyorsanız ve github hesabı açmak ya da python ve diğer araçları kurmak istemiyorsanız, aşağıdaki adımları izleyin:</p>
+<ol>
+<li>Hedef dil için temel olarak
+   <a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/IBMTTS.pot">bu şablonu</a> kullanın.</li>
+<li><a href="https://poedit.net/">"poedit"</a> indirin,
+bu yazılım çeviri dizelerini yönetmenize yardımcı olur.</li>
+<li>Dokümantasyonu da çevirmek istiyorsanız, yeni değişiklikleri
+<a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/docChangelog-for-translators.md">at this link.</a> adresinden görebilirsiniz. Tüm İngilizce dokümantasyonu <a href="https://raw.githubusercontent.com/davidacm/NVDA-IBMTTS-Driver/master/readme.md">Tam İngilizce belgeler burada.</a></li>
+<li>Çeviriyi bitirdiğinizde bana şu adrese gönderebilirsiniz: "<a href="mailto:dhf360@gmail.com">dhf360@gmail.com</a>".</li>
+</ol>
+<p>Kaynak dosyaları derlemeniz gerekmez. Yeni bir eklenti sürümü yayınlanırken bunu ben yapacağım. İlgili commit’te adınızı belirteceğim. Eğer adınızın belirtilmesini istemiyorsanız, bunu e-postada belirtin.</p>
+<p>Not: En güncel çeviri şablonunu kullandığınızdan emin olun.</p>
+<p>Bu alternatif bir yöntemdir. İsterseniz her zaman normal yolu da izleyebilirsiniz. Bu repo’yu fork edip, kendi diliniz için çeviriyi güncelleyip PR gönderebilirsiniz. Ancak bu yöntem sizin için daha karmaşık olacaktır.</p>
+<h2>Dağıtım için paketleme.</h2>
+<ol>
+<li>Python kurun, şu anda python 3.7 kullanılıyor, ancak daha yeni bir sürüm de kullanabilirsiniz.</li>
+<li>gettext kurun, Windows için dağıtımı <a href="https://mlocati.github.io/articles/gettext-iconv-windows.html">this link.</a> adresinden indirebilirsiniz. Windows 64 bit kullanıyorsanız <a href="https://github.com/mlocati/gettext-iconv-windows/releases/download/v0.21-v1.16/gettext0.21-iconv1.16-shared-64.exe">bu sürüm.</a> önerilir.</li>
+<li>(isteğe bağlı ama önerilir) NVDA eklentilerini yönetmek için bir python sanal ortamı oluşturun. Konsolda "python -m venv PAT_TO_FOLDER" komutunu kullanın. PAT_TO_FOLDER, sanal ortam için istediğiniz yol olmalıdır.</li>
+<li>
+<ol>
+<li>adımı yaptıysanız, PAT_TO_FOLDER içine gidin ve scripts klasörü içinde "activate" komutunu çalıştırın. Ortam adı konsol isteminde görünmelidir.</li>
+</ol>
+</li>
+<li>Bu repo’yu istediğiniz konuma klonlayın: "git klonu <a href="https://github.com/davidacm/NVDA-IBMTTS-Driver.git">https://github.com/davidacm/NVDA-IBMTTS-Driver.git</a>".</li>
+<li>Aynı konsolda bu Depo’nun klasörüne gidin.</li>
+<li>Gereksinimleri yükleyin: "pip install -r requirements.txt".</li>
+<li>scons komutunu çalıştırın. Hata yoksa oluşturulan eklenti bu repo’nun kök dizinine yerleştirilir.</li>
+</ol>
+<p>Konsolu kapattığınızda sanal ortam devre dışı bırakılır.</p>
+<h3>Kütüphaneleri bağımsız bir eklenti olarak paketleme.</h3>
+<p>Kütüphaneleri bu sürücüyle birlikte dahil etmek önerilmez. Bunun nedeni, kullanıcı sürücüyü
+<a href="https://github.com/davidacm/NVDA-IBMTTS-Driver">resmi depo</a> üzerinden NVDA eklenti yükleyicisi ile güncellediğinde, eski sürümün kütüphaneler dahil silinecek olmasıdır. Bunun bir çözümü, kütüphaneleri ayrı bir eklentiye kurmaktır.
+<a href="https://github.com/davidacm/ECILibrariesTemplate">Bu bağlantıyı takip edin</a> bağlantısından kütüphaneleri ayrı bir eklenti olarak nasıl paketleyeceğinizi öğrenebilirsiniz.</p>
+<h3>Notlar:</h3>
+<ul>
+<li>Dahili güncelleme özelliğini (manuel veya otomatik) kullanırsanız, kütüphaneler eklenti içinde olsa bile silinmez.</li>
+<li>Sentezleyici eklenti içinde veya
+  <a href="https://github.com/davidacm/ECILibrariesTemplate">"eciLibraries"</a> eklentisinde bulunuyorsa, sürücü ini kütüphane yollarını otomatik olarak günceller. Böylece taşınabilir NVDA sürümlerinde kullanabilirsiniz.</li>
+<li>"IBMTTS dosyalarını bir eklentiye kopyala" düğmesini kullandığınızda yeni bir eklenti oluşturulur. Bu nedenle IBMTTS’i kaldırmak isterseniz iki eklentiyi kaldırmanız gerekir: "IBMTTS driver" ve "Eci libraries".</li>
+<li>Bu projede scons ve gettext araçları yalnızca python 3 ile uyumludur. Python 2.7 ile çalışmaz.</li>
+<li>Ek IBMTTS gerekli dosyalarını eklenti içine koyabilirsiniz (yalnızca kişisel kullanım için). Bunları "addon\synthDrivers\ibmtts" klasörüne kopyalayın. Gerekirse "settingsDB.py" içinde varsayılan kütüphane adını ayarlayın.</li>
+<li>Yapılandırılmış kütüphane yolu göreli değilse, bu eklenti "eci.ini" dosyasındaki yolları güncellemez. Sürücü, mutlak yollar kullanıldığında yolların doğru olduğunu varsayar ve güncelleme yapmaz. Kütüphane yolunu ayarlarken bunu göz önünde bulundurun. Yanlışsa, bu durum NVDA’nın bu sentezleyici ile konuşamamasına neden olabilir.</li>
+</ul>
+<h2>Sorun bildirme:</h2>
+<p>Bu sürücüyle uyumlu bazı kütüphanelerde bir güvenlik açığı bulursanız, sorun çözülmeden önce lütfen GitHub’da issue açmayın veya forumlarda paylaşmayın. Lütfen sorunu
+<a href="https://docs.google.com/forms/d/123gSqayOAsIQLx1NiI98fEqr46oiJRZ9nNq0_KIF9WU/edit">bu formda.</a> üzerinden bildirin.</p>
+<p>Sorun sürücüyü veya ekran okuyucuyu çökertmiyorsa, buradan bir GitHub sorunu açın:
+<a href="https://github.com/davidacm/NVDA-IBMTTS-Driver/issues">github sorunu burada.</a></p>
+<h2>Referanslar.</h2>
+<p>Bu sürücü IBM TTS SDK üzerine kuruludur, dokümantasyon şu adreste mevcuttur:
+<a href="http://web.archive.org/web/20191125091344/http://www.wizzardsoftware.com/docs/tts.pdf">bu bağlantı</a></p>
+<p>ayrıca Columbia Üniversitesi’nde de:
+<a href="http://www1.cs.columbia.edu/~hgs/research/projects/simvoice/simvoice/docs/tts.pdf">bu bağlantı</a></p>
+<p>Veya şu repodan bir yedek kopya alabilirsiniz:
+<a href="https://github.com/david-acm/NVDA-IBMTTS-Driver">Bu depo</a></p>
+<p><a href="https://sourceforge.net/projects/ibmtts-sdk/">pyibmtts: Peter Parente tarafından geliştirilen IBM TTS için Python sarmalayıcı</a></p>
+<p>Yedek dosyalar için buraya bakın:</p>
+<p><a href="https://cdn.jsdelivr.net/gh/davidacm/NVDA-IBMTTS-Driver/apiReference/tts.pdf">tts.pdf</a></p>
+<p>veya <a href="https://cdn.jsdelivr.net/gh/davidacm/NVDA-IBMTTS-Driver/apiReference/tts.txt">tts.txt.</a></p>
+</body>
+</html>

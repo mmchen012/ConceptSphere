@@ -1,0 +1,8 @@
+08e3e7878f263e69b3cb9ea17308e04ff29c954b8cfecae4b76a60a7ebcefcc6  Output/ConceptSphere-Tools-Setup-3.1.0.exe
+734d7eb84d5adfd31a16e87c57e45fdb5c837f7bb4989ffa6da4c3175f2fac30  NVDA-Addons/ConceptSphereTools-3.1.0.nvda-addon
+b6248a5d33c66a49cf2514ce7bd0d495ae26e19264ec0341ab33b23cdd32036a  NVDA-Addons/chatGPTComposerRepair-0.2.20.nvda-addon
+f2950e26b9e4f0b8d6ec4aba2c31320bca4a17eccd43d01acfcd7aab18494346  NVDA-Addons/CJK_QuickReview-1.9.9.nvda-addon
+7392b2db598627262c88247606dc5702deec107ac8c2ba2e1a4221f11c2abeb1  NVDA-Addons/dual_voice-6.3.nvda-addon
+14bb1b4562ac55dfb250a2b52a8f9963960082e1dbe36369e465a2fd8813d514  NVDA-Addons/dualIBMTSapi5-0.5.2.nvda-addon
+29e3a8e757602352aa43d786c8ca1b3e2e7b061f9d63d43d51107bd27bb505f7  NVDA-Addons/IBMTTS-26.6.2.nvda-addon
+4193431eb62e459533f2a04c5f32d9a01acb405537c20a1b29f853c7fa16ef96  NVDA-Addons/timestampSpeaker-0.1.3.nvda-addon
