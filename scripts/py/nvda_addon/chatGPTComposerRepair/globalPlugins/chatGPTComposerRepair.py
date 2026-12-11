@@ -1,20 +1,28 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """ChatGPT composer: native keys, asynchronously confirmed UIA/IA2 caret speech."""
 
-from dataclasses import dataclass, field
+import ctypes
+from ctypes import wintypes
+from dataclasses import dataclass
+from queue import Empty, SimpleQueue
+from threading import Thread
 from time import perf_counter
 from urllib.parse import urlsplit
-import re
 import weakref
 
 import api
+import appModuleHandler
+import comtypes
+import comtypes.client
+from comInterfaces import UIAutomationClient
 import braille
 import controlTypes
 import core
 import eventHandler
 import globalPluginHandler
 import inputCore
-import oleacc
+import keyboardHandler
+import queueHandler
 from logHandler import log
 from NVDAObjects import NVDAObject
 from NVDAObjects.IAccessible import IAccessible
@@ -26,95 +34,121 @@ import textInfos
 import winUser
 
 
-VERSION = "0.2.20"
+VERSION = "0.2.30"
 _runtime = None
 _SAMPLE_DELAYS = (16, 24, 40)  # Absolute sample times: 16, 40, 80 ms.
 _BROWSERS = frozenset(("msedge", "chrome", "brave", "vivaldi", "opera"))
 _COMPOSER_NAMES = frozenset(("Work with ChatGPT", "Chat with ChatGPT", "Message ChatGPT"))
 _PROJECT_COMPOSER_PREFIX = "New chat in "
 _HOSTS = frozenset(("chatgpt.com", "chat.openai.com"))
-_UPLOAD_POLL_MS = 100
-_UPLOAD_ARM_SECONDS = 2.0
+_UPLOAD_COMPOSER_NAMES = frozenset(name.casefold() for name in _COMPOSER_NAMES)
+_UPLOAD_POLL = 0.080
+_UPLOAD_PICKER_POLL = 0.045
+_UPLOAD_BASELINE_POLL = 0.85
+_UPLOAD_DISCOVERY_SECONDS = 16.0
 _UPLOAD_TIMEOUT_SECONDS = 120.0
-_UPLOAD_MAX_ANCESTORS = 6
-_UPLOAD_MAX_NODES = 96
-_UPLOAD_MAX_DEPTH = 6
-_UPLOAD_SCAN_SECONDS = 0.025
-_SEND_NAMES = frozenset(("send", "send message", "send prompt"))
-_SEND_IDS = frozenset(("composer-submit-button", "send-button"))
-_STOP_IDS = frozenset(("composer-stop-button", "stop-button"))
-_STOP_NAMES = frozenset(("stop", "stop generating", "stop streaming"))
-_ATTACHMENT_NAMES = ("remove attachment", "remove file", "remove image", "remove pasted text")
-_PROCESSING_NAMES = ("uploading", "processing pasted text", "processing screenshot", "processing image", "processing attachment", "processing file")
-_UPLOAD_ERROR_NAMES = (
-    "upload failed", "failed to upload", "unable to upload", "error uploading",
-    "file too large", "too many files", "upload cancelled", "upload canceled",
-    "processing failed",
-)
-
-
-def _hasControlPrefix(name, prefix):
-    return name == prefix or name.startswith((prefix + " ", prefix + ":", prefix + ".", prefix + "("))
-
-
-def _isPastedTextLabel(name):
-    """Match the browser's attachment label, not clipboard text or editor contents."""
-    label = name
-    for prefix in ("remove attachment", "remove file", "remove", "processing", "uploading"):
-        if _hasControlPrefix(label, prefix):
-            label = label[len(prefix):].strip(" .,:")
-            break
-    return re.fullmatch(r"pasted text(?:\s*\(\d+\))?(?:\.txt)?", label.strip(" .,:")) is not None
+_PICKER_TIMEOUT_SECONDS = 300.0
+_UPLOAD_FOCUS_GRACE = 1.5
+_UPLOAD_APPS = _BROWSERS | {"chatgpt", "msedgewebview2"}
+_PICKER_ACTIONS = frozenset(("add photos & files", "add photos and files", "add files", "add files and more",
+                             "add attachments", "attach file", "attach files", "upload file", "upload files",
+                             "upload from computer"))
+_SEND_NAMES = ("send", "send message", "send prompt")
+_SEND_IDS = ("composer-submit-button", "send-button")
+_STOP_IDS = ("composer-stop-button", "stop-button")
+_REMOVE_LABELS = ("remove attachment", "remove file", "remove image", "remove pasted text")
+_UPLOAD_ERRORS = ("upload failed", "failed to upload", "unable to upload", "could not upload",
+                  "error uploading", "file too large", "unsupported file type", "too many files",
+                  "upload cancelled", "upload canceled", "processing failed")
 
 
 @dataclass(frozen=True)
-class _UploadSnapshot:
-    status: str = "unknown"
+class _UploadReading:
+    send: str = "unknown"
     attachments: int | None = None
     processing: bool = False
-    button: object = field(default=None, compare=False, repr=False)
-    pastedTexts: int | None = None
-    processingText: bool = False
+    failed: bool = False
 
 
 @dataclass
 class _UploadCycle:
-    """A paste may start a busy cycle; an idle disabled button proves nothing."""
+    """One state machine for every way of adding an attachment to a draft."""
 
     started: float
-    announcedUploading: bool = False
+    before: _UploadReading
+    source: str
+    sawUnavailable: bool = False
+    sawProcessing: bool = False
+    announcedStart: bool = False
+    knownNewAttachment: bool = False
     done: bool = False
-    baselineAttachments: int | None = None
-    baselinePastedTexts: int | None = None
-    textFile: bool = False
-    observedProcessing: bool = False
-    inputSerial: int = 0
-    cancelSerial: int = 0
-    documentIdentity: object = None
 
-    def observe(self, status, now, evidence=False, attachmentAdded=False, textFile=False):
+    def observe(self, current, now):
         if self.done:
             return None
         elapsed = now - self.started
-        if status == "cancelled" or elapsed >= _UPLOAD_TIMEOUT_SECONDS:
+        if current.failed or elapsed >= _UPLOAD_TIMEOUT_SECONDS:
             self.done = True
             return None
-        if not self.announcedUploading and elapsed >= _UPLOAD_ARM_SECONDS:
+        if current.send == "unavailable":
+            self.sawUnavailable = True
+        if current.processing and not self.before.processing:
+            self.sawProcessing = True
+
+        initial = self.before.attachments
+        if initial is None and current.attachments is not None:
+            # An unreadable or missing tree is not an empty draft. Learn a
+            # baseline from the first clean reading rather than assume zero.
+            if not self.sawProcessing or current.attachments == 0:
+                initial = current.attachments
+                self.before = _UploadReading(self.before.send, initial, self.before.processing)
+        elif (initial is not None and current.attachments is not None and current.attachments < initial
+              and not (self.knownNewAttachment or self.sawProcessing)):
+            # A recent removal can precede the next paste or picker selection.
+            initial = current.attachments
+            self.before = _UploadReading(self.before.send, initial, self.before.processing)
+        newAttachment = current.attachments is not None and (
+            (initial is not None and current.attachments > initial)
+            or (initial is None and self.sawProcessing and current.attachments > 0)
+        )
+        self.knownNewAttachment |= newAttachment
+        if current.send == "available" and newAttachment and not current.processing:
+            # The probe's disabled-to-enabled transition is the normal case.
+            # A new chip plus enabled Send also covers fast uploads where the
+            # disabled sample was missed. A plain paste cannot add that chip.
             self.done = True
-            return None
-        self.textFile |= textFile
-        if status == "available":
-            if self.announcedUploading or attachmentAdded:
-                self.done = True
-                return "Upload complete"
-        elif status == "unavailable" and not self.announcedUploading and evidence:
-            self.announcedUploading = True
-            return "Uploading text file" if self.textFile else "Uploading"
+            return "Upload complete"
+        if (not self.announcedStart and (self.sawUnavailable or current.processing)
+                and (newAttachment or current.processing and self.sawProcessing)):
+            self.announcedStart = True
+            return "Uploading"
+        if (initial is not None and self.knownNewAttachment and current.attachments is not None
+                and current.attachments <= initial and not current.processing):
+            self.done = True  # The newly added attachment was removed.
+        elif not (self.knownNewAttachment or self.sawProcessing) and elapsed >= _UPLOAD_DISCOVERY_SECONDS:
+            self.done = True
         return None
 
 
+def _label(value):
+    return " ".join(value.split()).casefold() if isinstance(value, str) else ""
+
+
+def _hasLabel(name, prefix):
+    return name == prefix or name.startswith((prefix + " ", prefix + ":", prefix + ".", prefix + "("))
+
+
+def _attachmentAction(name):
+    # In this local composer region ChatGPT also labels the action "Remove
+    # <filename>" (seen for MiniTray logs), without the word "attachment".
+    # This must work for ZIP, LOG, and files without extensions equally.
+    return any(_hasLabel(name, prefix) for prefix in _REMOVE_LABELS) or (
+        name.startswith("remove ") and name not in ("remove link", "remove tag", "remove mention")
+    )
+
+
 def _uploadDocumentIdentity(obj):
-    """Use an existing document object; never create an interceptor or read text."""
+    """Retain the existing caret overlay's document identification."""
     try:
         interceptor = getattr(obj, "_treeInterceptor", None)
         if isinstance(interceptor, weakref.ReferenceType):
@@ -126,157 +160,389 @@ def _uploadDocumentIdentity(obj):
         return None
 
 
-def _currentUploadControl(obj):
-    """Read native current state, not NVDA's potentially permissive error fallback."""
-    if isinstance(obj, UIA):
-        element = obj.UIAElement
-        name = element.currentName
-        offscreen = element.currentIsOffscreen
-        enabled = element.currentIsEnabled
-        if not isinstance(offscreen, (bool, int)) or not isinstance(enabled, (bool, int)):
-            raise LookupError("UIA current state unavailable")
-        visible = not bool(offscreen)
-    elif isinstance(obj, IAccessible):
-        native = obj.IAccessibleObject
-        child = obj.IAccessibleChildID
-        name = native.accName(child)
-        state = native.accState(child)
-        if not isinstance(state, int):
-            raise LookupError("IAccessible current state unavailable")
-        visible = not bool(state & (oleacc.STATE_SYSTEM_INVISIBLE | oleacc.STATE_SYSTEM_OFFSCREEN))
-        enabled = not bool(state & oleacc.STATE_SYSTEM_UNAVAILABLE)
-    else:
-        raise LookupError("Unsupported accessibility provider")
-    return " ".join((name or "").split()).casefold(), visible, bool(enabled)
+def _uploadSurface(obj):
+    """Admit only a ChatGPT tab or the ChatGPT desktop app's renderer."""
+    app = obj.appModule.appName.casefold()
+    if app not in _UPLOAD_APPS:
+        return False
+    identity = _uploadDocumentIdentity(obj)
+    url = identity[1] if identity else None
+    node = obj
+    for _ in range(14):
+        if url or node is None:
+            break
+        if node.role == controlTypes.Role.DOCUMENT:
+            url = node.value  # The document URL, never the editable field's value.
+            break
+        node = node.parent
+    if url:
+        parsed = urlsplit(url)
+        if parsed.scheme == "https" and parsed.hostname in _HOSTS:
+            return True
+        if parsed.scheme in ("https", "http"):
+            return False
+    if app == "chatgpt":
+        return True
+    if app == "msedgewebview2":
+        hwnd = winUser.getAncestor(obj.windowHandle, winUser.GA_ROOT)
+        pid, _ = winUser.getWindowThreadProcessID(hwnd)
+        return appModuleHandler.getAppNameFromProcessID(pid).casefold() == "chatgpt"
+    return False
 
 
-def _uploadButtonKind(obj, name):
-    try:
-        if isinstance(obj, UIA):
-            identifier = obj.UIAAutomationId
-        else:
-            attributes = obj.IA2Attributes
-            identifier = attributes.get("id") or attributes.get("data-testid")
-    except Exception:
-        identifier = None
-    if name in _STOP_NAMES or identifier in _STOP_IDS:
-        return "stop"
-    if name in _SEND_NAMES or identifier in _SEND_IDS:
-        return "send"
-    return None
+@dataclass
+class _UploadScope:
+    editor: object
+    document: object
+    roots: tuple
+    sendRoot: int | None = None
+    attachmentRoot: int | None = None
 
 
-def _freshUploadObject(obj):
-    # NVDA relation properties can be cached for an event-pump iteration.
-    # Clearing this object's property cache refreshes parent/child/sibling
-    # discovery without globally invalidating unrelated accessibility objects.
-    invalidate = getattr(obj, "invalidateCache", None)
-    if invalidate is not None:
-        invalidate()
-    return obj
+class _UploadUIA:
+    """Read fresh UIA controls as in ComposerSendProbe, on a private COM thread."""
 
+    # UI Automation property/control IDs used by ComposerSendProbe r3.
+    TYPE, NAME, ENABLED, ID, CLASS, OFFSCREEN, ARIA_ROLE = 30003, 30005, 30010, 30011, 30012, 30022, 30101
+    BUTTON, EDIT, PROGRESS, STATUS, DOCUMENT, WINDOW = 50000, 50004, 50012, 50017, 50030, 50032
+    DESCENDANTS = 4
 
-def _composerSendSnapshot(composer):
-    """Inspect bounded sibling branches around the composer, never its text tree.
+    def __init__(self, client=None, owner=None):
+        self.ui = client if client is not None else comtypes.client.CreateObject(
+            "{FF48DBA4-60EF-4201-AA87-54103EEF594E}", interface=UIAutomationClient.IUIAutomation,
+        )
+        self.walker = self.ui.RawViewWalker
+        if owner is None:
+            owner = ctypes.WinDLL("user32").GetWindow
+            owner.argtypes = (wintypes.HWND, wintypes.UINT)
+            owner.restype = wintypes.HWND
+        self.owner = owner
+        named = [self._condition(self.ID, s) for s in (*_SEND_IDS, *_STOP_IDS)]
+        named.extend(self._condition(self.NAME, s) for s in _SEND_NAMES)
+        self.sendCondition = self.ui.CreateAndCondition(self._condition(self.TYPE, self.BUTTON), self._either(named))
+        self.editorCondition = self._condition(self.ID, "prompt-textarea")
+        self.signalCondition = self._either([
+            self._condition(self.TYPE, self.BUTTON),
+            self._condition(self.TYPE, self.PROGRESS),
+            self._condition(self.TYPE, self.STATUS),
+            self._condition(self.ARIA_ROLE, "alert"),
+            self._condition(self.ARIA_ROLE, "status"),
+        ])
 
-    No whole-page search and no saved Send object: Chromium may replace the
-    button when processing begins/ends. A truncated or failed scan is unknown.
-    """
-    started = perf_counter()
-    visits = 0
-    attachments = 0
-    pastedTexts = 0
-    processing = False
-    processingText = False
-    statuses = []
-    buttons = []
-    branch = composer
-    try:
-        rootHandle = composer.windowHandle
-        ancestors = []
-        for _ in range(_UPLOAD_MAX_ANCESTORS):
-            parent = _freshUploadObject(branch).parent
-            if parent is None or parent is branch:
-                break
-            _freshUploadObject(parent)
-            if parent.role in (controlTypes.Role.DOCUMENT, controlTypes.Role.WINDOW):
-                break
-            if parent.windowHandle != rootHandle:
-                break
-            ancestors.append(parent)
-            if parent.role == controlTypes.Role.FORM:
-                break
-            branch = parent
-        hasForm = bool(ancestors and ancestors[-1].role == controlTypes.Role.FORM)
-        branch = composer
-        for parent in ancestors:
-            # Walking siblings avoids materializing an unbounded children list.
-            pending = [(parent.firstChild, 0)]
-            # Keep wrappers alive: id() alone can be reused after a transient
-            # provider wrapper is garbage-collected during the same scan.
-            seen = {}
-            while pending:
-                node, depth = pending.pop()
-                if node is None:
+    def _condition(self, prop, value):
+        if isinstance(value, str):
+            return self.ui.CreatePropertyConditionEx(prop, value, 1)  # Ignore case.
+        return self.ui.CreatePropertyCondition(prop, value)
+
+    def _either(self, conditions):
+        result = conditions[0]
+        for condition in conditions[1:]:
+            result = self.ui.CreateOrCondition(result, condition)
+        return result
+
+    @staticmethod
+    def _prop(element, prop):
+        return element.GetCurrentPropertyValueEx(prop, True)  # Never use provider defaults.
+
+    def _path(self, element, boundary=None):
+        for index in range(18):
+            if not element or (boundary and self.same(element, boundary)):
+                return
+            kind = self._prop(element, self.TYPE)
+            if kind == self.WINDOW:
+                return
+            yield element, kind
+            if kind == self.DOCUMENT and not (index == 0 and self._editor(element, kind)):
+                return
+            element = self.walker.GetParentElement(element)
+
+    def same(self, a, b):
+        return bool(a and b and self.ui.CompareElements(a, b))
+
+    def _editor(self, element, kind):
+        if _label(self._prop(element, self.ID)) == "prompt-textarea":
+            return True
+        if kind not in (self.EDIT, self.DOCUMENT) or "prosemirror" not in _label(self._prop(element, self.CLASS)).split():
+            return False
+        name = _label(self._prop(element, self.NAME))
+        return name == "type" or name in _UPLOAD_COMPOSER_NAMES or name.startswith("new chat in ")
+
+    def bind(self, hwnd, editorFocused):
+        """Get the original document and local ancestors without moving focus."""
+        window = self.ui.ElementFromHandle(hwnd)
+        focus = self.ui.GetFocusedElement()
+        path = tuple(self._path(focus, window))
+        if not path or path[-1][1] != self.DOCUMENT:
+            return None
+        doc = path[-1][0]
+        for index, (element, kind) in enumerate(path[:-1]):
+            if self._editor(element, kind):
+                return _UploadScope(element, doc, tuple(node for node, _ in path[index + 1:]))
+        if editorFocused and path[0][1] == self.EDIT:
+            # NVDA separately verified the editable composer on this focus event.
+            return _UploadScope(focus, doc, tuple(node for node, _ in path[1:]))
+        matches = doc.FindAll(self.DESCENDANTS, self.editorCondition)
+        if matches.Length != 1:
+            return None
+        editor = matches.GetElement(0)
+        if self._prop(editor, self.OFFSCREEN) == True:
+            return None
+        ancestors = tuple(node for node, _ in self._path(editor, window))
+        if len(ancestors) < 2 or not self.same(ancestors[-1], doc):
+            return None
+        return _UploadScope(editor, doc, ancestors[1:])
+
+    def containsFocus(self, scope, requireEditor=False):
+        match = scope.editor if requireEditor else scope.document
+        return any(self.same(node, match) for node, _ in self._path(self.ui.GetFocusedElement()))
+
+    def isOwnedPicker(self, hwnd, root):
+        # Win32 native file dialogs, including a picker hosted by the renderer.
+        # Never treat Alt+Tab or an unrelated Explorer dialog as a picker.
+        if not hwnd or hwnd == root or winUser.getClassName(hwnd) != "#32770":
+            return False
+        for _ in range(8):
+            hwnd = self.owner(hwnd, 4)  # GW_OWNER
+            if hwnd == root:
+                return True
+            if not hwnd:
+                return False
+        return False
+
+    def _send(self, scope):
+        # Same fresh, native property read as the probe. A vanished, busy,
+        # ambiguous or unsupported control never gets mistaken for enabled.
+        indices = (range(len(scope.roots)) if scope.sendRoot is None else (scope.sendRoot,))
+        for index in indices:
+            matches = scope.roots[index].FindAll(self.DESCENDANTS, self.sendCondition)
+            found = []
+            stopping = False
+            if matches.Length > 12:
+                return "unknown", index
+            for i in range(matches.Length):
+                button = matches.GetElement(i)
+                if self._prop(button, self.OFFSCREEN) == True:
                     continue
-                visits += 1
-                if visits > _UPLOAD_MAX_NODES or perf_counter() - started > _UPLOAD_SCAN_SECONDS:
-                    return _UploadSnapshot()
-                marker = id(node)
-                if marker in seen:
-                    return _UploadSnapshot()
-                seen[marker] = node
-                _freshUploadObject(node)
-                following = node.next
-                if following is not None:
-                    pending.append((following, depth))
-                if node is branch or node == branch:
+                name = _label(self._prop(button, self.NAME))
+                ident = _label(self._prop(button, self.ID))
+                if ident in _STOP_IDS or any(_hasLabel(name, p) for p in ("stop", "cancel")):
+                    stopping = True
                     continue
-                if node.windowHandle != rootHandle:
+                found.append(button)
+            if len(found) > 1:
+                return "unknown", index
+            if found:
+                scope.sendRoot = index
+                enabled = self._prop(found[0], self.ENABLED)
+                if type(enabled) == bool or type(enabled) == int and enabled in (0, 1, -1):
+                    return ("available" if enabled else "unavailable"), index
+                return "unknown", index
+            if stopping:
+                return "stop", index
+        return "unknown", scope.sendRoot
+
+    def _attachmentReading(self, scope):
+        if not scope.roots:
+            return None, False, False
+        # Include the local wrapper above Send for attachment rows, but never
+        # enumerate the conversation or collect text from the editable field.
+        local = len(scope.roots) - 2  # Last root is the document.
+        if local < 0:
+            return None, False, False
+        # Keep baseline and later counts in exactly the same scope, including
+        # when a previously missing Send button becomes discoverable.
+        roots = range(local, -1, -1) if scope.attachmentRoot is None else (scope.attachmentRoot,)
+        for index in roots:
+            elements = scope.roots[index].FindAll(self.DESCENDANTS, self.signalCondition)
+            if elements.Length > 72:
+                continue
+            attachments = textActions = textRemove = 0
+            busy = failed = False
+            for i in range(elements.Length):
+                element = elements.GetElement(i)
+                if self._prop(element, self.OFFSCREEN) == True:
                     continue
-                role = node.role
-                if role in (controlTypes.Role.EDITABLETEXT, controlTypes.Role.DOCUMENT, controlTypes.Role.WINDOW):
+                name = _label(self._prop(element, self.NAME))
+                if not name:
                     continue
-                if role in (
-                    controlTypes.Role.BUTTON, controlTypes.Role.ALERT,
-                    controlTypes.Role.STATUSBAR, controlTypes.Role.PROGRESSBAR,
-                    controlTypes.Role.STATICTEXT,
-                ):
-                    name, visible, enabled = _currentUploadControl(node)
-                    if not visible:
-                        continue
-                    if any(phrase in name for phrase in _UPLOAD_ERROR_NAMES):
-                        return _UploadSnapshot("cancelled", attachments, processing)
-                    if any(_hasControlPrefix(name, phrase) for phrase in _PROCESSING_NAMES):
-                        processing = True
-                        processingText |= _isPastedTextLabel(name)
-                    if role == controlTypes.Role.BUTTON:
-                        kind = _uploadButtonKind(node, name)
-                        if kind == "stop":
-                            return _UploadSnapshot("cancelled", attachments, processing)
-                        if kind == "send":
-                            statuses.append("available" if enabled else "unavailable")
-                            buttons.append(node)
-                        if any(_hasControlPrefix(name, prefix) for prefix in _ATTACHMENT_NAMES):
-                            attachments += 1
-                            pastedTexts += int(_isPastedTextLabel(name))
-                    # Controls themselves cannot contain the sibling Send button.
+                if any(phrase in name for phrase in _UPLOAD_ERRORS):
+                    failed = True
+                if _hasLabel(name, "uploading") or _hasLabel(name, "processing"):
+                    busy = True
+                if self._prop(element, self.TYPE) == self.BUTTON:
+                    if _attachmentAction(name):
+                        attachments += 1
+                        textRemove += (_hasLabel(name, "remove pasted text") or name.endswith(" text attachment"))
+                    elif name == "show in text field":
+                        textActions += 1
+            # A converted-text chip may expose one or both actions. Count it once.
+            scope.attachmentRoot = index
+            return attachments + max(0, textActions - textRemove), busy, failed
+        return None, False, False
+
+    def read(self, scope):
+        send, _ = self._send(scope)
+        attachments, processing, failed = self._attachmentReading(scope)
+        return _UploadReading(send, attachments, processing, failed or send == "stop")
+
+
+class _UploadSession:
+    """Own one foreground draft, its pre-action observations, and one cycle."""
+
+    def __init__(self, ui):
+        self.ui = ui
+        self.clear()
+
+    def clear(self):
+        self.root = 0
+        self.scope = None
+        self.baselines = ()
+        self.cycle = None
+        self.pickerAt = None
+        self.nextReading = 0.0
+
+    def focus(self, root, isEditor):
+        scope = self.ui.bind(root, isEditor)
+        if scope is None:
+            return
+        if self.root == root and self.scope is not None and self.ui.same(scope.editor, self.scope.editor):
+            if self.cycle is None and self.pickerAt is None:
+                self.nextReading = 0.0
+            return
+        self.clear()
+        self.root = root
+        self.scope = scope
+
+    def _baseline(self, reading, now):
+        if reading.attachments is not None and not reading.failed:
+            self.baselines = (*self.baselines[-2:], (now, reading))
+
+    def start(self, source, at):
+        if self.scope is None:
+            return
+        if self.cycle is None or not (self.cycle.knownNewAttachment or self.cycle.sawProcessing):
+            before = next((sample for when, sample in reversed(self.baselines) if when <= at), _UploadReading())
+            self.cycle = _UploadCycle(at, before, source)
+        self.nextReading = 0.0
+
+    def noteForeground(self, foreground, now):
+        if not self.root or not foreground:
+            return
+        if foreground == self.root:
+            if self.pickerAt is not None:
+                pickerOpened = self.pickerAt
+                self.pickerAt = None
+                if self.cycle is None:
+                    before = next((r for at, r in reversed(self.baselines) if at <= pickerOpened), _UploadReading())
+                    self.cycle = _UploadCycle(now, before, "picker")
+                else:
+                    # An already active batch can take another attachment.
+                    self.cycle.started = now
+                    self.cycle.source = "picker"
+                self.nextReading = 0.0
+            return
+        if self.ui.isOwnedPicker(foreground, self.root):
+            if self.pickerAt is None:
+                self.pickerAt = now
+            elif now - self.pickerAt >= _PICKER_TIMEOUT_SECONDS:
+                self.clear()
+            return
+        self.clear()
+
+    def step(self, now, foreground, finishedAt=None):
+        self.noteForeground(foreground, now)
+        if not self.scope or foreground != self.root or now < self.nextReading:
+            return None
+        cycle = self.cycle
+        self.nextReading = now + (_UPLOAD_POLL if cycle else _UPLOAD_BASELINE_POLL)
+        if cycle and now - cycle.started >= _UPLOAD_TIMEOUT_SECONDS:
+            self.cycle = None
+            return None
+        try:
+            if not self.ui.containsFocus(self.scope):
+                # The picker can close before the document's focus is published.
+                if cycle and not (cycle.source == "picker" and now - cycle.started < _UPLOAD_FOCUS_GRACE):
+                    self.cycle = None
+                return None
+            reading = self.ui.read(self.scope)
+        except (OSError, LookupError, comtypes.COMError):
+            return None  # A transient/stale UIA object is an unknown reading.
+        if cycle is None:
+            self._baseline(reading, finishedAt() if finishedAt else now)
+            return None
+        message = cycle.observe(reading, now)
+        if cycle.done:
+            self.cycle = None
+            self._baseline(reading, finishedAt() if finishedAt else now)
+        return message
+
+
+class _UploadWorker:
+    """Never run remote accessibility calls on NVDA's keyboard or speech thread."""
+
+    def __init__(self, deliver):
+        self.deliver = deliver
+        self.pending = SimpleQueue()
+        self.closed = False
+        self.thread = Thread(target=self._run, name="ChatGPT upload UIA", daemon=True)
+        self.thread.start()
+
+    def post(self, kind, hwnd, at, isEditor=False):
+        if not self.closed:
+            self.pending.put((kind, hwnd, at, isEditor))
+
+    def stop(self):
+        self.closed = True
+        self.pending.put(("stop", 0, 0.0, False))
+
+    def _run(self):
+        initialized = False
+        session = None
+        try:
+            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+            initialized = True
+            session = _UploadSession(_UploadUIA())
+            while not self.closed:
+                try:
+                    # No polling at all when the user is outside ChatGPT.
+                    command = self.pending.get(timeout=_UPLOAD_PICKER_POLL) if session.root else self.pending.get()
+                except Empty:
+                    command = None
+                if self.closed:
+                    break
+                current = winUser.getForegroundWindow()
+                now = perf_counter()
+                try:
+                    if command:
+                        kind, root, started, isEditor = command
+                        if kind == "focus" and root == current:
+                            # Observe picker return before replacing/refreshing the baseline.
+                            session.noteForeground(current, now)
+                            session.focus(root, isEditor)
+                        elif kind == "paste" and root == current:
+                            if not session.scope:
+                                session.focus(root, True)
+                            if session.root == root and session.ui.containsFocus(session.scope, requireEditor=True):
+                                session.start("paste", started)
+                        elif kind == "foreground" and root == current:
+                            session.noteForeground(root, started)
+                        elif kind == "cancel" and session.root == root:
+                            session.cycle = None
+                    message = session.step(now, current, perf_counter)
+                    if message and not self.closed and session.root == winUser.getForegroundWindow():
+                        queueHandler.queueFunction(queueHandler.eventQueue, self.deliver, session.root, message)
+                except (OSError, LookupError, comtypes.COMError):
                     continue
-                if depth < _UPLOAD_MAX_DEPTH:
-                    child = node.firstChild
-                    if child is not None:
-                        pending.append((child, depth + 1))
-                elif node.firstChild is not None:
-                    return _UploadSnapshot()
-            if statuses and not hasForm:
-                # Two apparent Send controls are ambiguous, even if states agree.
-                status = statuses[0] if len(statuses) == 1 else "unknown"
-                return _UploadSnapshot(status, attachments, processing, buttons[0] if len(buttons) == 1 else None, pastedTexts, processingText)
-            branch = parent
-        status = statuses[0] if len(statuses) == 1 else "unknown"
-        return _UploadSnapshot(status, attachments, processing, buttons[0] if len(buttons) == 1 else None, pastedTexts, processingText)
-    except Exception:
-        return _UploadSnapshot()
+                except Exception:
+                    log.debug("GPT_COMPOSER upload worker discarded a sample", exc_info=True)
+                    session.clear()
+        except Exception:
+            log.error("GPT_COMPOSER could not start upload UI Automation", exc_info=True)
+        finally:
+            self.closed = True
+            session = None  # Release all COM interfaces on their owning thread.
+            if initialized:
+                comtypes.CoUninitialize()
 
 
 def _isComposer(obj):
@@ -359,11 +625,6 @@ class ChatGPTComposerRepairOverlay(NVDAObject):
         self._composerTimer = None
         self._composerRevision = 0
         self._composerRoot = winUser.getAncestor(self.windowHandle, winUser.GA_ROOT)
-        self._composerUpload = None
-        self._composerUploadTimer = None
-        self._composerBaselineTimer = None
-        self._composerUploadBaseline = None
-        self._composerUploadBaselineAt = None
         # NVDA invokes each newly added class's initializer separately.
         log.debug(
             "GPT_COMPOSER %s: %s composer overlay attached",
@@ -379,150 +640,12 @@ class ChatGPTComposerRepairOverlay(NVDAObject):
 
     def event_loseFocus(self):
         self._cancelComposerMove()
-        self._cancelComposerUpload()
         super().event_loseFocus()
 
-    def event_gainFocus(self):
-        super().event_gainFocus()
-        runtime = _runtime
-        if runtime is None:
-            return
-        previous = runtime.pendingUploadOverlay() if runtime.pendingUploadOverlay else None
-        if previous is not None and previous is not self:
-            previous._cancelComposerUpload()
-        runtime.pendingUploadOverlay = weakref.ref(self)
-        self._cancelComposerUpload()
-        self._composerUploadBaseline = None
-        self._composerUploadBaselineAt = None
-        # A baseline distinguishes an added attachment from an empty/no-op paste.
-        # This runs after focus reporting, not in the keyboard input hook.
-        self._composerBaselineTimer = core.callLater(0, self._sampleComposerUploadBaseline)
-
-    def _sampleComposerUploadBaseline(self):
-        self._composerBaselineTimer = None
-        if self._uploadIsCurrent():
-            self._composerUploadBaseline = _composerSendSnapshot(self)
-            self._composerUploadBaselineAt = perf_counter()
-
-    def _cancelComposerUpload(self):
-        cycle = self._composerUpload
-        if cycle is not None:
-            cycle.done = True
-        self._composerUpload = None
-        for attribute in ("_composerUploadTimer", "_composerBaselineTimer"):
-            timer = getattr(self, attribute, None)
-            setattr(self, attribute, None)
-            if timer is not None:
-                timer.Stop()
-
-    def _uploadIsCurrent(self, cycle=None):
-        runtime = _runtime
-        if runtime is None:
-            return False
-        if cycle is not None and self._composerUpload is not cycle:
-            return False
-        try:
-            if (
-                api.getFocusObject() is not self
-                or eventHandler.isPendingEvents("gainFocus")
-                or winUser.getForegroundWindow() != self._composerRoot
-            ):
-                return False
-            if cycle is not None:
-                if getattr(runtime, "uploadCancelSerial", 0) > cycle.cancelSerial:
-                    return False
-                if cycle.documentIdentity is not None and _uploadDocumentIdentity(self) != cycle.documentIdentity:
-                    return False
-            return True
-        except Exception:
-            return False
-
     def script_composerPaste(self, gesture):
-        """Forward the native paste once and observe Send without reading clipboard data."""
+        """Preserve the native paste and leave observation to the upload worker."""
         self._cancelComposerMove()
-        runtime = _runtime
-        serial = getattr(gesture, "_composerInputSerial", None)
-        started = perf_counter()
-        # Capture the current attachment count before native paste. The
-        # focus-time count may predate removal of the previous attachment.
-        baseline = _composerSendSnapshot(self)
-        # NVDA's EditableText has no paste script. These are the native browser
-        # paste gestures; do not call clipboard APIs or synthesize extra keys.
         gesture.send()
-        if runtime is None or serial != runtime.inputSerial:
-            return
-        self._startComposerUpload(started, baseline)
-
-    def _startComposerUpload(self, started, baseline):
-        self._cancelComposerUpload()
-        runtime = _runtime
-        if runtime is None or not self._uploadIsCurrent():
-            return
-        previous = runtime.pendingUploadOverlay() if runtime.pendingUploadOverlay else None
-        if previous is not None and previous is not self:
-            previous._cancelComposerUpload()
-        runtime.pendingUploadOverlay = weakref.ref(self)
-        identity = _uploadDocumentIdentity(self)
-        cycle = _UploadCycle(
-            started=started,
-            baselineAttachments=baseline.attachments,
-            baselinePastedTexts=baseline.pastedTexts,
-            inputSerial=runtime.inputSerial,
-            cancelSerial=getattr(runtime, "uploadCancelSerial", 0),
-            documentIdentity=identity,
-        )
-        runtime._attachmentWatch.clear(identity)
-        self._composerUpload = cycle
-        self._composerUploadTimer = core.callLater(_UPLOAD_POLL_MS, self._pollComposerUpload, cycle)
-
-    def _pollComposerUpload(self, cycle):
-        if self._composerUpload is not cycle:
-            return
-        self._composerUploadTimer = None
-        if not self._uploadIsCurrent(cycle):
-            self._cancelComposerUpload()
-            return
-        runtime = _runtime
-        if not cycle.announcedUploading and runtime.uploadInputSerial > cycle.inputSerial:
-            # Later ordinary typing must not turn an empty paste into an upload.
-            self._cancelComposerUpload()
-            return
-        snapshot = _composerSendSnapshot(self)
-        if not self._uploadIsCurrent(cycle):
-            self._cancelComposerUpload()
-            return
-        self._composerUploadBaseline = snapshot
-        self._composerUploadBaselineAt = perf_counter()
-        attachmentAdded = (
-            cycle.baselineAttachments is not None
-            and snapshot.attachments is not None
-            and snapshot.attachments > cycle.baselineAttachments
-        )
-        pastedTextAdded = (
-            cycle.baselinePastedTexts is not None
-            and snapshot.pastedTexts is not None
-            and snapshot.pastedTexts > cycle.baselinePastedTexts
-        )
-        evidence = snapshot.processing or cycle.observedProcessing or attachmentAdded
-        # A disabled Send button alone is normal for an empty composer.
-        status = "unavailable" if snapshot.processing and snapshot.status != "cancelled" else snapshot.status
-        message = cycle.observe(
-            status, perf_counter(), evidence=evidence, attachmentAdded=attachmentAdded,
-            textFile=snapshot.processingText or pastedTextAdded,
-        )
-        if message is not None:
-            # Commit the transition before requesting speech, so a provider or
-            # speech exception cannot duplicate an announcement on the next poll.
-            try:
-                speech.speakMessage(message)
-            except Exception:
-                log.debug("GPT_COMPOSER upload: speech request unavailable")
-        if cycle.done:
-            self._cancelComposerUpload()
-        elif self._uploadIsCurrent(cycle):
-            self._composerUploadTimer = core.callLater(_UPLOAD_POLL_MS, self._pollComposerUpload, cycle)
-        else:
-            self._cancelComposerUpload()
 
     def event_typedCharacter(self, ch):
         # Covers composition input as well as physical typing.
@@ -868,219 +991,129 @@ class ChatGPTComposerRepairOverlay(NVDAObject):
         )
 
 
-@dataclass
-class _AttachmentWatch:
-    pending: dict = field(default_factory=dict)
-
-    def clear(self, context):
-        for key in tuple(self.pending):
-            if key[0] == context:
-                del self.pending[key]
-
-    def observe(self, context, name, now):
-        for key, started in list(self.pending.items()):
-            if now - started >= _UPLOAD_TIMEOUT_SECONDS:
-                del self.pending[key]
-        if any(phrase in name for phrase in _UPLOAD_ERROR_NAMES):
-            self.clear(context)
-            return None
-        for prefix in (*_PROCESSING_NAMES, "processing"):
-            if _hasControlPrefix(name, prefix):
-                label = name[len(prefix):].strip(" .,:")
-                if not label and prefix.startswith("processing "):
-                    label = prefix[len("processing "):]
-                textFile = _isPastedTextLabel(name)
-                if not label or (prefix == "processing" and "." not in label and not textFile):
-                    return None
-                if textFile:
-                    label = "pasted text"
-                key = (context, label)
-                if key not in self.pending:
-                    self.pending[key] = now
-                    return "Uploading text file" if textFile else "Uploading"
-                return None
-        for suffix in (" upload complete", " uploaded", " ready"):
-            if name.endswith(suffix):
-                key = (context, name[:-len(suffix)].rstrip(" ,:."))
-                if key in self.pending:
-                    del self.pending[key]
-                    return "Upload complete"
-        return None
-
-    def buttonShown(self, context, name, now):
-        if not any(_hasControlPrefix(name, prefix) for prefix in _ATTACHMENT_NAMES):
-            return None
-        matches = [key for key, started in self.pending.items()
-                   if key[0] == context and 0 <= now - started < _UPLOAD_TIMEOUT_SECONDS]
-        if len(matches) != 1:
-            return None
-        key = matches[0]
-        if name not in _ATTACHMENT_NAMES and not (key[1] == "pasted text" and _isPastedTextLabel(name)) and not any(
-            name == prefix + " " + key[1] for prefix in _ATTACHMENT_NAMES
-        ):
-            return None
-        del self.pending[key]
-        return "Upload complete"
-
-
 class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         global _runtime
         self.inputSerial = 0
         self.pendingOverlay = None
-        self.pendingUploadOverlay = None
-        self.uploadCancelSerial = 0
-        self.uploadInputSerial = 0
-        self.attachmentPasteSerial = 0
-        self.attachmentObservedPaste = 0
-        self._attachmentWatch = _AttachmentWatch()
+        self._uploadEditorRoot = 0
+        self._lastUploadRoot = 0
+        self._physicalVDown = False
+        self._rawPasteForwarded = False
+        self._rawHook = getattr(inputCore, "decide_handleRawKey", None)
+        self._uploads = _UploadWorker(self._speakUpload)
         _runtime = self
         inputCore.decide_executeGesture.register(self._observeInput)
-        log.info("GPT_COMPOSER %s: asynchronous UIA/IA2 caret implementation loaded", VERSION)
+        if self._rawHook is not None:
+            self._rawHook.register(self._observeRawPaste)
+        core.callLater(0, self._initialUploadFocus)
+        log.info("GPT_COMPOSER %s: unified attachment announcements and asynchronous caret speech loaded", VERSION)
+
+    def _initialUploadFocus(self):
+        if _runtime is self:
+            self._noteUploadFocus(api.getFocusObject())
+
+    def _noteUploadFocus(self, obj):
+        self._uploadEditorRoot = 0
+        try:
+            if obj.appModule.appName.casefold() not in _UPLOAD_APPS:
+                return
+            role = obj.role
+            isEditor = role == controlTypes.Role.EDITABLETEXT
+            if isEditor and not isinstance(obj, ChatGPTComposerRepairOverlay):
+                name = _label(obj.name)
+                if isinstance(obj, UIA):
+                    ident = _label(obj.UIAAutomationId)
+                    classes = _label(obj.UIAElement.cachedClassName).split()
+                elif isinstance(obj, IAccessible):
+                    attributes = obj.IA2Attributes
+                    ident = _label(attributes.get("id"))
+                    classes = _label(attributes.get("class")).split()
+                else:
+                    ident, classes = "", ()
+                isEditor = ident == "prompt-textarea" or (
+                    "prosemirror" in classes and (name == "type" or name in _UPLOAD_COMPOSER_NAMES
+                                                  or name.startswith("new chat in "))
+                )
+            isAttach = (role in (controlTypes.Role.BUTTON, controlTypes.Role.MENUITEM)
+                        and _label(obj.name) in _PICKER_ACTIONS)
+            if not (isEditor or isAttach) or not _uploadSurface(obj):
+                return
+            root = winUser.getAncestor(obj.windowHandle, winUser.GA_ROOT)
+            if root and winUser.getForegroundWindow() == root:
+                self._uploadEditorRoot = root if isEditor else 0
+                self._lastUploadRoot = root
+                self._uploads.post("focus", root, perf_counter(), isEditor)
+        except Exception:
+            log.debug("GPT_COMPOSER upload focus not available", exc_info=True)
+
+    def _postPaste(self, started):
+        root = self._uploadEditorRoot
+        if root and winUser.getForegroundWindow() == root:
+            self._uploads.post("paste", root, started)
+            return True
+        return False
+
+    def _observeRawPaste(self, vkCode, pressed, injected=False, **kwargs):
+        # Handles native Control+V even when no NVDA paste script runs. Passive
+        # only: no clipboard inspection, no accessibility calls and no key veto.
+        if vkCode != 0x56 or injected:
+            return True
+        if not pressed:
+            self._physicalVDown = self._rawPasteForwarded = False
+            return True
+        if self._physicalVDown:
+            return True
+        self._physicalVDown = True
+        if not self._uploadEditorRoot:
+            return True
+        try:
+            def down(vk):
+                return bool(winUser.getAsyncKeyState(vk) & 0x8000)
+
+            if (down(0x11) and not any(down(vk) for vk in (0x10, 0x12, 0x5B, 0x5C))
+                    and not any(keyboardHandler.isNVDAModifierKey(vk, extended)
+                                for vk, extended in tuple(keyboardHandler.currentModifiers))):
+                self._rawPasteForwarded = self._postPaste(perf_counter())
+        except Exception:
+            log.debug("GPT_COMPOSER raw paste observation unavailable", exc_info=True)
+        return True
 
     def _observeInput(self, gesture):
-        # This can run on winInputHook. No accessibility, timers, speech or waits.
+        # Keep the 0.2.19 caret ordering and do not block the input hook.
         self.inputSerial += 1
         gesture._composerInputSerial = self.inputSerial
         gesture._composerInputStarted = perf_counter()
         key = getattr(gesture, "mainKeyName", "").lower()
-        modifiers = getattr(gesture, "modifierNames", ())
-        if (key == "v" and set(modifiers) == {"control"}) or (key == "insert" and set(modifiers) == {"shift"}):
-            self.attachmentPasteSerial = self.inputSerial
-        if key == "escape":
-            self.uploadCancelSerial = self.inputSerial
-        if key not in ("enter", "numpadenter") or "shift" in modifiers:
-            self.uploadInputSerial = self.inputSerial
+        modifiers = set(getattr(gesture, "modifierNames", ()))
+        ctrlV = key == "v" and modifiers == {"control"}
+        isPaste = ctrlV or (key == "v" and modifiers == {"control", "shift"}) or (
+            key == "insert" and modifiers == {"shift"}
+        )
+        try:
+            if isPaste and not (ctrlV and self._physicalVDown and self._rawPasteForwarded):
+                self._postPaste(gesture._composerInputStarted)
+            elif key == "escape" and self._lastUploadRoot:
+                root = winUser.getForegroundWindow()
+                if root == self._lastUploadRoot:
+                    self._uploads.post("cancel", root, gesture._composerInputStarted)
+        except Exception:
+            log.debug("GPT_COMPOSER paste gesture observation unavailable", exc_info=True)
         return True
 
-    def _pollAttachmentSend(self, composer, identity, pending, cancelSerial, sawDisabled=False):
-        # Work with the editor even when the caret/paste overlay did not attach.
-        if _runtime is not self or cancelSerial != self.uploadCancelSerial:
-            return
-        if (not any(self._attachmentWatch.pending.get(key) == stamp for key, stamp in pending)
-                or perf_counter() - pending[0][1] >= _UPLOAD_TIMEOUT_SECONDS):
-            return
-        try:
-            focus = api.getFocusObject()
-            if (_uploadDocumentIdentity(focus) != identity
-                    or winUser.getForegroundWindow() != winUser.getAncestor(composer.windowHandle, winUser.GA_ROOT)):
-                return
-            snapshot = _composerSendSnapshot(composer)
-            if snapshot.status == "cancelled":
-                return
-            singleText = len(pending) == 1 and pending[0][0][1] == "pasted text"
-            if (snapshot.status == "available" and not snapshot.processing
-                    and (sawDisabled or snapshot.attachments == 1 and len(pending) == 1
-                         or singleText and bool(snapshot.pastedTexts))):
-                for key, stamp in pending:
-                    if self._attachmentWatch.pending.get(key) == stamp:
-                        del self._attachmentWatch.pending[key]
-                speech.speakMessage("Upload complete" if singleText or snapshot.attachments == 1 and len(pending) == 1
-                                    else "Ready to send")
-                return
-            core.callLater(_UPLOAD_POLL_MS, self._pollAttachmentSend, composer, identity,
-                           pending, cancelSerial, sawDisabled or snapshot.status == "unavailable")
-        except Exception:
-            log.debug("GPT_COMPOSER attachment Send state unavailable")
-
-    def _observeAttachment(self, obj, shown=False):
-        try:
-            if obj.appModule.appName.lower() not in _BROWSERS:
-                return
-            isButton = shown and obj.role == controlTypes.Role.BUTTON
-            if not isButton and obj.role not in (
-                controlTypes.Role.ALERT, controlTypes.Role.STATUSBAR,
-                controlTypes.Role.PROGRESSBAR, controlTypes.Role.STATICTEXT,
-            ):
-                return
-            if winUser.getForegroundWindow() != winUser.getAncestor(obj.windowHandle, winUser.GA_ROOT):
-                return
-            identity = _uploadDocumentIdentity(obj)
-            if not identity or not identity[1]:
-                return
-            url = urlsplit(identity[1])
-            if url.scheme != "https" or url.hostname not in _HOSTS:
-                return
-            name, visible, enabled = _currentUploadControl(obj)
-            if visible:
-                overlay = self.pendingUploadOverlay() if self.pendingUploadOverlay else None
-                cycle = overlay._composerUpload if overlay is not None else None
-                if cycle is not None and not cycle.done and cycle.documentIdentity == identity:
-                    if not isButton and any(_hasControlPrefix(name, prefix) for prefix in _PROCESSING_NAMES):
-                        cycle.observedProcessing = True
-                        cycle.textFile |= _isPastedTextLabel(name)
-                    return  # The overlay owns speech for this paste.
-                if not isButton and self.attachmentObservedPaste != self.attachmentPasteSerial:
-                    self.attachmentObservedPaste = self.attachmentPasteSerial
-                    self._attachmentWatch.clear(identity)
-                if isButton:
-                    focus = api.getFocusObject()
-                    if not (enabled and focus and _uploadDocumentIdentity(focus) == identity
-                            and focus.role == controlTypes.Role.EDITABLETEXT):
-                        return
-                    send = _composerSendSnapshot(focus)
-                    if send.status != "available" or send.processing:
-                        return
-                    message = self._attachmentWatch.buttonShown(identity, name, perf_counter())
-                else:
-                    message = self._attachmentWatch.observe(identity, name, perf_counter())
-                if message in ("Uploading", "Uploading text file"):
-                    composer = api.getFocusObject()
-                    if (composer and composer.role == controlTypes.Role.EDITABLETEXT
-                            and _uploadDocumentIdentity(composer) == identity
-                            and cycle is None):
-                        pending = tuple((key, stamp) for key, stamp in self._attachmentWatch.pending.items()
-                                        if key[0] == identity)
-                        if pending:
-                            core.callLater(_UPLOAD_POLL_MS, self._pollAttachmentSend, composer, identity,
-                                           pending, self.uploadCancelSerial)
-                if message:
-                    speech.speakMessage(message)
-        except Exception:
-            log.debug("GPT_COMPOSER attachment status unavailable")
-
-    def event_stateChange(self, obj, nextHandler):
+    def event_gainFocus(self, obj, nextHandler):
         nextHandler()
-        try:
-            if obj.role != controlTypes.Role.BUTTON or obj.appModule.appName.lower() not in _BROWSERS:
-                return
-            name, visible, enabled = _currentUploadControl(obj)
-            if not visible or not enabled or _uploadButtonKind(obj, name) != "send":
-                return
-            focus = api.getFocusObject()
-            identity = _uploadDocumentIdentity(obj)
-            if (not identity or not identity[1] or focus.role != controlTypes.Role.EDITABLETEXT
-                    or _uploadDocumentIdentity(focus) != identity
-                    or winUser.getForegroundWindow() != winUser.getAncestor(obj.windowHandle, winUser.GA_ROOT)
-                    or self.attachmentObservedPaste != self.attachmentPasteSerial):
-                return
-            url = urlsplit(identity[1])
-            if url.scheme != "https" or url.hostname not in _HOSTS:
-                return
-            now = perf_counter()
-            matches = [key for key, started in self._attachmentWatch.pending.items()
-                       if key[0] == identity and 0 <= now - started < _UPLOAD_TIMEOUT_SECONDS]
-            if len(matches) == 1:
-                del self._attachmentWatch.pending[matches[0]]
-                overlay = self.pendingUploadOverlay() if self.pendingUploadOverlay else None
-                if overlay is focus:
-                    overlay._cancelComposerUpload()
-                speech.speakMessage("Upload complete")
-        except Exception:
-            log.debug("GPT_COMPOSER Send state event unavailable")
+        self._noteUploadFocus(obj)
 
-    def event_liveRegionChange(self, obj, nextHandler):
+    def event_foreground(self, obj, nextHandler):
         nextHandler()
-        self._observeAttachment(obj)
+        if self._lastUploadRoot:
+            self._uploads.post("foreground", winUser.getForegroundWindow(), perf_counter())
 
-    def event_nameChange(self, obj, nextHandler):
-        nextHandler()
-        self._observeAttachment(obj)
-
-    def event_show(self, obj, nextHandler):
-        nextHandler()
-        self._observeAttachment(obj, shown=True)
+    def _speakUpload(self, root, message):
+        if _runtime is self and winUser.getForegroundWindow() == root:
+            speech.speakMessage(message)
 
     def chooseNVDAObjectOverlayClasses(self, obj, clsList):
         if _isComposer(obj):
@@ -1089,15 +1122,13 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     def terminate(self):
         global _runtime
         inputCore.decide_executeGesture.unregister(self._observeInput)
+        if self._rawHook is not None:
+            self._rawHook.unregister(self._observeRawPaste)
         if _runtime is self:
             _runtime = None
+        self._uploads.stop()
         pending = self.pendingOverlay() if self.pendingOverlay else None
         if pending is not None:
             pending._cancelComposerMove()
         self.pendingOverlay = None
-        upload = self.pendingUploadOverlay() if self.pendingUploadOverlay else None
-        if upload is not None:
-            upload._cancelComposerUpload()
-        self.pendingUploadOverlay = None
         super().terminate()
-

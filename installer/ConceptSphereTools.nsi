@@ -4,9 +4,8 @@
 ; Preferred build command:
 ;   powershell -ExecutionPolicy Bypass -File .\build.ps1
 ;
-; Two groups of checkboxes on the components page: which tools to install, and
-; which to register as an elevated logon scheduled task. See README.md for why
-; these cannot be real Windows services.
+; Select the tools to install. Selected resident tools get interactive logon
+; tasks automatically; one-shot tools remain on demand.
 
 Unicode true
 SetCompressor /SOLID lzma
@@ -25,9 +24,8 @@ SetCompressor /SOLID lzma
 !endif
 
 !define APPNAME    "ConceptSphere Tools"
-!define APPVERSION "2.0"
+!define APPVERSION "3.1.8"
 !define PUBLISHER  "ConceptSphere"
-!define ADDONFILE  "ConceptSphereTools-2.0.nvda-addon"
 !define STARTMENU  "ConceptSphere Tools"
 !define APPREGKEY  "Software\ConceptSphere Tools"
 !define REGKEY     "Software\Microsoft\Windows\CurrentVersion\Uninstall\ConceptSphereTools"
@@ -42,9 +40,14 @@ ShowUninstDetails show
 
 ; NSIS reloads the button caption when it enters its completed page.
 Var ConceptSphereCancelLabel
+Var ConceptSphereSelectedTools
+!ifndef NO_NVDA_ADDONS
+Var ConceptSphereNvdaUpdated
+Var ConceptSphereFinishPressed
+!endif
 MiscButtonText "< &Back" "&Next >" "$ConceptSphereCancelLabel" "&Close"
 
-VIProductVersion "2.0.0.0"
+VIProductVersion "3.1.8.0"
 VIAddVersionKey "ProductName"     "${APPNAME}"
 VIAddVersionKey "FileDescription" "${APPNAME} installer"
 VIAddVersionKey "FileVersion"     "${APPVERSION}"
@@ -60,6 +63,10 @@ VIAddVersionKey "LegalCopyright"  "${PUBLISHER}"
 !insertmacro MUI_PAGE_DIRECTORY
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE ConceptSphereInstallResult
 !insertmacro MUI_PAGE_INSTFILES
+!ifndef NO_NVDA_ADDONS
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE ConceptSphereRecordFinish
+!define MUI_FINISHPAGE_TEXT "Setup has finished installing ${APPNAME}.$\r$\n$\r$\nChoose Finish. If the NVDA add-ons were updated, Setup will restart NVDA and then close automatically."
+!endif
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -76,55 +83,10 @@ VIAddVersionKey "LegalCopyright"  "${PUBLISHER}"
   ${EnableX64FSRedirection}
 !macroend
 
-!macro StopTool TaskName ExeName
-  ${DisableX64FSRedirection}
-  !if "${TaskName}" != ""
-    nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /End /TN "${TaskName}"'
-    Pop $0
-  !endif
-  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM "${ExeName}"'
-  Pop $0
-  ${EnableX64FSRedirection}
-!macroend
-
-; Every tool is stopped before any file is copied. A running copy is elevated
-; (it comes from its logon task), so it holds its exe open and cannot be
-; replaced or reloaded from a normal process. The watchdog goes first, or it
-; restarts EnhancedStartMenu in the middle of the install.
-!macro StopEverything
-  DetailPrint "Stopping any running ConceptSphere tools..."
-  ; The watchdog goes first and is now the only one that MUST: it restarts every
-  ; other component, so killing anything else while it is alive just gets that
-  ; component started again underneath the install.
-  !insertmacro StopTool "ConceptSphere Watchdog" "ConceptSphereWatchdog.exe"
-  !insertmacro StopTool "Start Menu Watchdog" "StartMenuWatchdog.exe"   ; superseded
-  !insertmacro StopTool "Enhanced Start Menu" "EnhancedStartMenu.exe"
-  !insertmacro StopTool "MiniTray"            "MiniTray.exe"
-  !insertmacro StopTool "Console Select All"  "ConsoleSelectAll.exe"
-  !insertmacro StopTool ""                    "DesktopFocus.exe"
-  !insertmacro StopTool ""                    "MirrorFolderSync.exe"
-  !insertmacro StopTool ""                    "WatchAcctonOneDriveDesktop.exe"
-  Sleep 500
-!macroend
-
-!macro RegisterTask TaskName ExeName Delay
-  DetailPrint "Registering logon task: ${TaskName}"
-  ${IfNot} ${FileExists} "$INSTDIR\install\Register-ConceptSphereTask.ps1"
-    DetailPrint "  ERROR: the task helper is missing from $INSTDIR\install -- cannot register."
-  ${Else}
-    !insertmacro RunPS '-File "$INSTDIR\install\Register-ConceptSphereTask.ps1" -TaskName "${TaskName}" -Exe "$INSTDIR\${ExeName}" -Delay ${Delay}'
-    Pop $0
-    ${If} $0 != 0
-      DetailPrint "  WARNING: registration returned $0 -- see %TEMP%\ConceptSphere-task-register.log"
-    ${EndIf}
+!macro AddResidentTaskIfSelected SectionId ExeName
+  ${If} ${SectionIsSelected} ${SectionId}
+    StrCpy $ConceptSphereSelectedTools "$ConceptSphereSelectedTools,${ExeName}"
   ${EndIf}
-!macroend
-
-!macro RunTaskNow TaskName
-  ${DisableX64FSRedirection}
-  nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /Run /TN "${TaskName}"'
-  Pop $0
-  ${EnableX64FSRedirection}
 !macroend
 
 ; =============================================================================
@@ -134,31 +96,25 @@ VIAddVersionKey "LegalCopyright"  "${PUBLISHER}"
 Section "-Prepare" SEC_PREP
   SetRegView 64
   InitPluginsDir
-  ; Tool shortcuts are created by the component sections, so the destination
-  ; must exist before those sections run.
-  CreateDirectory "$SMPROGRAMS\${STARTMENU}"
-  ; The sweep runs before $INSTDIR is populated, so it goes to the temp dir.
-  File "/oname=$PLUGINSDIR\Remove-ConceptSphereTasks.ps1" "install\Remove-ConceptSphereTasks.ps1"
 
-  ; The task helper MUST land here, not in -Post: sections run in the order
-  ; they are declared, and the "Run at logon" sections below invoke this script
-  ; by path. Installing it later meant powershell -File pointed at a file that
-  ; did not exist yet -- which exits 1 without writing a log, and registered
-  ; nothing. (Inno hid this: there, [Files] always precedes [Run].)
+  ; Extract just the helper to Setup's temporary folder. Stop the existing
+  ; product tasks before writing anything into Program Files.
+  File "/oname=$PLUGINSDIR\Sync-ConceptSphereTasks.ps1" "install\Sync-ConceptSphereTasks.ps1"
+  !insertmacro RunPS '-File "$PLUGINSDIR\Sync-ConceptSphereTasks.ps1" -Phase Stop -InstallRoot "$INSTDIR"'
+  Pop $0
+  ${If} $0 != 0
+    SetErrorLevel 3
+    Abort "Could not stop the existing ConceptSphere tasks. See the setup details and ConceptSphere-task-lifecycle.log."
+  ${EndIf}
+
+  CreateDirectory "$SMPROGRAMS\${STARTMENU}"
   SetOutPath "$INSTDIR\install"
   File "install\Register-ConceptSphereTask.ps1"
   File "install\Remove-ConceptSphereTasks.ps1"
+  File "install\Sync-ConceptSphereTasks.ps1"
   SetOutPath "$INSTDIR"
-
-  !insertmacro StopEverything
-SectionEnd
-
-Section "Remove existing scheduled tasks (clean install)" SEC_CLEAN
-  DetailPrint "Sweeping up old ConceptSphere scheduled tasks..."
-  ; Matches on each task's ACTION, so tasks pointing at the old Dropbox copies
-  ; are found whatever they were named. Logs to %TEMP%.
-  !insertmacro RunPS '-File "$PLUGINSDIR\Remove-ConceptSphereTasks.ps1"'
-  Pop $0
+  ; One shared DLL for every selected tool, including NVDA speech clients.
+  File "${PAYLOAD}\nvdaControllerClient64.dll"
 SectionEnd
 
 SectionGroup /e "Tools" SEC_GRP_TOOLS
@@ -167,7 +123,6 @@ SectionGroup /e "Tools" SEC_GRP_TOOLS
     SetOutPath "$INSTDIR"
     File "${PAYLOAD}\MiniTray.exe"
     File "${PAYLOAD}\MiniTray.ico"
-    File "${PAYLOAD}\nvdaControllerClient64.dll"
     ; Settings live in the profile (MiniTray reads %APPDATA%\MiniTray\MiniTray.ini),
     ; because only an elevated instance could write under Program Files -- and a
     ; 64-bit exe gets no UAC file virtualisation to fall back on. Seeded here so
@@ -189,15 +144,11 @@ SectionGroup /e "Tools" SEC_GRP_TOOLS
   Section "ConceptSphereWatchdog" SEC_WATCHDOG
     SetOutPath "$INSTDIR"
     File "${PAYLOAD}\ConceptSphereWatchdog.exe"
-    ; It speaks and brailles through NVDA, so it needs the controller client
-    ; even when neither MiniTray nor ConsoleSelectAll is selected.
-    File "${PAYLOAD}\nvdaControllerClient64.dll"
   SectionEnd
 
   Section "ConsoleSelectAll" SEC_CONSOLE
     SetOutPath "$INSTDIR"
     File "${PAYLOAD}\ConsoleSelectAll.exe"
-    File "${PAYLOAD}\nvdaControllerClient64.dll"
     CreateShortcut "$SMPROGRAMS\${STARTMENU}\ConsoleSelectAll.lnk" "$INSTDIR\ConsoleSelectAll.exe"
   SectionEnd
 
@@ -214,100 +165,76 @@ SectionGroup /e "Tools" SEC_GRP_TOOLS
     CreateShortcut "$SMPROGRAMS\${STARTMENU}\MirrorFolder Sync.lnk" "$INSTDIR\MirrorFolderSync.exe"
   SectionEnd
 
+  Section "Composer Upload Speech" SEC_COMPOSER_SPEECH
+    SetOutPath "$INSTDIR"
+    File "${PAYLOAD}\ComposerUploadSpeech.exe"
+    CreateShortcut "$SMPROGRAMS\${STARTMENU}\Composer Upload Speech.lnk" "$INSTDIR\ComposerUploadSpeech.exe"
+  SectionEnd
+
   Section "Watch Accton OneDrive Desktop" SEC_ONEDRIVE_WATCHER
     SetOutPath "$INSTDIR"
     File "${PAYLOAD}\WatchAcctonOneDriveDesktop.exe"
     CreateShortcut "$SMPROGRAMS\${STARTMENU}\Watch Accton OneDrive Desktop.lnk" "$INSTDIR\WatchAcctonOneDriveDesktop.exe"
   SectionEnd
 
-  Section "NVDA add-on packages" SEC_NVDA
-    ; Packaged as a real add-on rather than loose scratchpad files: no
-    ; "enable custom code" tick required, and it survives NVDA updates.
-    SetOutPath "$INSTDIR\nvda"
-    File "${PAYLOAD}\nvda\*.nvda-addon"
+!ifndef NO_NVDA_ADDONS
+  Section "Update NVDA add-ons" SEC_NVDA
+    SetOutPath "$PLUGINSDIR\nvda-addons"
+    File /r "${PAYLOAD}\nvda-addons\*"
+    File "/oname=$PLUGINSDIR\Update-ConceptSphereNvdaAddons.ps1" "install\Update-ConceptSphereNvdaAddons.ps1"
     SetOutPath "$INSTDIR"
   SectionEnd
+!endif
 
   Section /o "Source scripts" SEC_SRC
     SetOutPath "$INSTDIR\src"
     File "${PAYLOAD}\*.ahk"
     SetOutPath "$INSTDIR\src\lib"
     File "${PAYLOAD}\lib\*.ahk"
+    SetOutPath "$INSTDIR\src\ps1"
+    File "${PAYLOAD}\ps1\WatchAcctonOneDriveDesktop.ps1"
   SectionEnd
 
 SectionGroupEnd
 
-SectionGroup /e "Run at logon (elevated scheduled task)" SEC_GRP_TASKS
-
-  Section "MiniTray" SEC_T_MINITRAY
-    ${If} ${FileExists} "$INSTDIR\MiniTray.exe"
-      ; 20 s: the shell's notification area has to exist before the tray icon.
-      !insertmacro RegisterTask "MiniTray" "MiniTray.exe" 20
-    ${Else}
-      DetailPrint "Skipping MiniTray task -- MiniTray was not installed."
-    ${EndIf}
-  SectionEnd
-
-  Section "EnhancedStartMenu" SEC_T_ESM
-    ${If} ${FileExists} "$INSTDIR\EnhancedStartMenu.exe"
-      ; No delay: it needs to be live before the first Win press.
-      !insertmacro RegisterTask "Enhanced Start Menu" "EnhancedStartMenu.exe" 0
-    ${Else}
-      DetailPrint "Skipping Enhanced Start Menu task -- EnhancedStartMenu was not installed."
-    ${EndIf}
-  SectionEnd
-
-  Section "ConceptSphereWatchdog" SEC_T_WATCHDOG
-    ${If} ${FileExists} "$INSTDIR\ConceptSphereWatchdog.exe"
-      ; 10 s only: the script already holds off its first round of pings for
-      ; STARTUP_MS (20 s), so the old 45 s just delayed cover for no gain.
-      !insertmacro RegisterTask "ConceptSphere Watchdog" "ConceptSphereWatchdog.exe" 10
-    ${Else}
-      DetailPrint "Skipping the watchdog task -- ConceptSphereWatchdog was not installed."
-    ${EndIf}
-  SectionEnd
-
-  Section "ConsoleSelectAll" SEC_T_CONSOLE
-    ${If} ${FileExists} "$INSTDIR\ConsoleSelectAll.exe"
-      !insertmacro RegisterTask "Console Select All" "ConsoleSelectAll.exe" 0
-    ${Else}
-      DetailPrint "Skipping Console Select All task -- ConsoleSelectAll was not installed."
-    ${EndIf}
-  SectionEnd
-
-  Section "Start them now (instead of at next logon)" SEC_T_STARTNOW
-    ; Started through the task, so each process gets the elevation and user
-    ; context it will have at logon -- not the installer's.
-    ${If} ${SectionIsSelected} ${SEC_T_MINITRAY}
-      !insertmacro RunTaskNow "MiniTray"
-    ${EndIf}
-    ${If} ${SectionIsSelected} ${SEC_T_ESM}
-      !insertmacro RunTaskNow "Enhanced Start Menu"
-    ${EndIf}
-    ${If} ${SectionIsSelected} ${SEC_T_WATCHDOG}
-      !insertmacro RunTaskNow "ConceptSphere Watchdog"
-    ${EndIf}
-    ${If} ${SectionIsSelected} ${SEC_T_CONSOLE}
-      !insertmacro RunTaskNow "Console Select All"
-    ${EndIf}
-  SectionEnd
-
-SectionGroupEnd
-
-Section "Hand the NVDA add-on to NVDA now" SEC_NVDA_NOW
+!ifndef NO_NVDA_ADDONS
+Section "-Apply NVDA add-on folders" SEC_NVDA_APPLY
   ${If} ${SectionIsSelected} ${SEC_NVDA}
-    ${If} ${FileExists} "$INSTDIR\nvda\${ADDONFILE}"
-      DetailPrint "Opening the add-on in NVDA..."
-      ; Through explorer.exe on purpose: the shell is already running as you at
-      ; normal integrity, so the file lands in your running NVDA instead of
-      ; starting a second, elevated copy of it.
-      Exec '"$WINDIR\explorer.exe" "$INSTDIR\nvda\${ADDONFILE}"'
-      DetailPrint "  NVDA should ask whether to install it, then offer to restart."
+    DetailPrint "Updating NVDA add-on folders..."
+    !insertmacro RunPS '-File "$PLUGINSDIR\Update-ConceptSphereNvdaAddons.ps1" -Action Install -Payload "$PLUGINSDIR\nvda-addons"'
+    Pop $0
+    ${If} $0 == 0
+      StrCpy $ConceptSphereNvdaUpdated 1
+      DetailPrint "NVDA add-ons updated. NVDA stays running until Setup finishes."
     ${Else}
-      DetailPrint "  ERROR: the add-on package is missing from $INSTDIR\nvda."
+      DetailPrint "The NVDA add-on update failed. NVDA was not restarted."
+      SetErrorLevel 2
+      IfSilent cs_nvda_failed
+      MessageBox MB_OK|MB_ICONEXCLAMATION "The NVDA add-on update did not complete. NVDA was not restarted. See the setup details for the reason."
+cs_nvda_failed:
     ${EndIf}
-  ${Else}
-    DetailPrint "Skipping: the NVDA add-on component was not selected."
+  ${EndIf}
+SectionEnd
+!endif
+
+Section "-Recreate and start ConceptSphere tasks" SEC_TASKS
+  StrCpy $ConceptSphereSelectedTools ","
+  !insertmacro AddResidentTaskIfSelected ${SEC_ESM} "EnhancedStartMenu.exe"
+  !insertmacro AddResidentTaskIfSelected ${SEC_MINITRAY} "MiniTray.exe"
+  !insertmacro AddResidentTaskIfSelected ${SEC_CONSOLE} "ConsoleSelectAll.exe"
+  !insertmacro AddResidentTaskIfSelected ${SEC_COMPOSER_SPEECH} "ComposerUploadSpeech.exe"
+  !insertmacro AddResidentTaskIfSelected ${SEC_MIRROR_SYNC} "MirrorFolderSync.exe"
+  !insertmacro AddResidentTaskIfSelected ${SEC_ONEDRIVE_WATCHER} "WatchAcctonOneDriveDesktop.exe"
+  !insertmacro AddResidentTaskIfSelected ${SEC_WATCHDOG} "ConceptSphereWatchdog.exe"
+  ; The helper recreates every selected resident task before starting any of them.
+  !insertmacro RunPS '-File "$INSTDIR\install\Sync-ConceptSphereTasks.ps1" -Phase Apply -InstallRoot "$INSTDIR" -SelectedTools "$ConceptSphereSelectedTools"'
+  Pop $0
+  ${If} $0 != 0
+    DetailPrint "One or more ConceptSphere tasks could not be started. See %TEMP%\ConceptSphere-task-lifecycle.log."
+    SetErrorLevel 3
+    IfSilent cs_task_failure_message_done
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Not all ConceptSphere scheduled tasks started. The setup details and task lifecycle log identify why."
+cs_task_failure_message_done:
   ${EndIf}
 SectionEnd
 
@@ -336,34 +263,30 @@ Section "-Post" SEC_POST
 SectionEnd
 
 ; --- component descriptions --------------------------------------------------
-LangString DESC_CLEAN      ${LANG_ENGLISH} "Find and delete every existing scheduled task that launches one of these tools, from any path and under any name. Recommended: a leftover task starts a second copy that fights this one for the same hotkeys."
 LangString DESC_MINITRAY   ${LANG_ENGLISH} "Hide windows to the tray with Shift+Esc, plus the window sizing rules. Settings go to %APPDATA%\MiniTray."
 LangString DESC_ESM        ${LANG_ENGLISH} "Start menu keyboard navigation: Escape to close, Tab into the app list, type-ahead."
 LangString DESC_WATCHDOG   ${LANG_ENGLISH} "One process watching every resident component -- EnhancedStartMenu, ConsoleSelectAll and MiniTray -- and restarting any that wedges or disappears. Replaces StartMenuWatchdog. Ctrl+Alt+Shift+W for status, Ctrl+Alt+Shift+P to pause before you recompile anything."
 LangString DESC_CONSOLE    ${LANG_ENGLISH} "Ctrl+Shift+A selects and copies the whole console buffer, announced through NVDA."
 LangString DESC_DESKTOP    ${LANG_ENGLISH} "Opens the Desktop folder in Explorer with the item list already focused. Runs once and exits, so it gets no logon task."
-LangString DESC_MIRROR_SYNC ${LANG_ENGLISH} "Open MirrorFolder Sync from the Start menu, then press Ctrl+Alt+Shift+M to synchronize your mirrors."
-LangString DESC_ONEDRIVE_WATCHER ${LANG_ENGLISH} "Installs the compiled OneDrive Desktop watcher. Does not start it or register a logon task."
-LangString DESC_NVDA      ${LANG_ENGLISH} "Installs the separately packaged NVDA add-ons. To enable individual add-ons, open them from the installed nvda folder."
-LangString DESC_NVDA_NOW  ${LANG_ENGLISH} "Open the primary ConceptSphere Tools add-on in your running NVDA so it can install it. NVDA asks you to confirm, then offers to restart. Leave this off if you would rather install it yourself later from $INSTDIR\nvda."
-LangString DESC_SRC        ${LANG_ENGLISH} "The .ahk sources and Lib\UIA.ahk, for rebuilding. Not needed at runtime -- #include <UIA> is resolved at compile time."
-LangString DESC_GRP_TASKS  ${LANG_ENGLISH} "These are interactive apps, so they cannot be Windows services (session 0 has no desktop). Each box registers a per-user logon task with RunLevel Highest instead."
-LangString DESC_STARTNOW   ${LANG_ENGLISH} "Run each newly registered task immediately, so you do not have to log out and back in."
+LangString DESC_MIRROR_SYNC ${LANG_ENGLISH} "Runs at logon. Press Ctrl+Alt+Shift+M to synchronize your mirrors."
+LangString DESC_COMPOSER_SPEECH ${LANG_ENGLISH} "Announces ChatGPT attachment uploads through NVDA. Works with normal pastes and the file picker."
+LangString DESC_ONEDRIVE_WATCHER ${LANG_ENGLISH} "Installs and starts the OneDrive Desktop watcher when its existing undo backup is available."
+LangString DESC_NVDA      ${LANG_ENGLISH} "Updates the bundled NVDA add-ons. Choose Finish to restart NVDA and then close Setup."
+LangString DESC_SRC        ${LANG_ENGLISH} "Optional AutoHotkey and PowerShell source files. Executables are installed separately in the program folder."
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CLEAN}       $(DESC_CLEAN)
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_MINITRAY}    $(DESC_MINITRAY)
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_ESM}         $(DESC_ESM)
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_WATCHDOG}    $(DESC_WATCHDOG)
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CONSOLE}     $(DESC_CONSOLE)
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_DESKTOP}     $(DESC_DESKTOP)
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_MIRROR_SYNC} $(DESC_MIRROR_SYNC)
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_COMPOSER_SPEECH} $(DESC_COMPOSER_SPEECH)
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_ONEDRIVE_WATCHER} $(DESC_ONEDRIVE_WATCHER)
+!ifndef NO_NVDA_ADDONS
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_NVDA}        $(DESC_NVDA)
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_NVDA_NOW}    $(DESC_NVDA_NOW)
+!endif
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_SRC}         $(DESC_SRC)
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_GRP_TASKS}   $(DESC_GRP_TASKS)
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_T_STARTNOW}  $(DESC_STARTNOW)
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Function ConceptSphereInstallResult
@@ -374,9 +297,40 @@ FunctionEnd
 
 Function .onInit
   StrCpy $ConceptSphereCancelLabel "Cancel"
+!ifndef NO_NVDA_ADDONS
+  StrCpy $ConceptSphereNvdaUpdated 0
+  StrCpy $ConceptSphereFinishPressed 0
+!endif
   SetRegView 64
   SetShellVarContext current
 FunctionEnd
+
+!ifndef NO_NVDA_ADDONS
+Function ConceptSphereRecordFinish
+  StrCpy $ConceptSphereFinishPressed 1
+FunctionEnd
+
+Function .onInstSuccess
+  ${If} $ConceptSphereNvdaUpdated != 1
+    Return
+  ${EndIf}
+  ; Silent installs have no Finish page. In the GUI, require Finish.
+  IfSilent cs_finish_restart
+  ${If} $ConceptSphereFinishPressed != 1
+    Return
+  ${EndIf}
+cs_finish_restart:
+  ; The existing restart helper returns only once it confirms a new NVDA
+  ; process, or reports a bounded failure. ExecToLog waits. Setup closes
+  ; normally when this success callback returns, without another dialog.
+  !insertmacro RunPS '-File "$PLUGINSDIR\Update-ConceptSphereNvdaAddons.ps1" -Action Restart'
+  Pop $0
+  ${If} $0 != 0
+    DetailPrint "Setup could not confirm the NVDA restart. Start or restart NVDA from the Start menu."
+    SetErrorLevel 2
+  ${EndIf}
+FunctionEnd
+!endif
 
 Function un.onInit
   StrCpy $ConceptSphereCancelLabel "Cancel"
@@ -393,20 +347,12 @@ Section "Uninstall"
   ; so explicitly use the same per-user shell context as the installer.
   SetShellVarContext current
 
-  ; Unregister first, while the helper script is still on disk.
-  !insertmacro RunPS '-File "$INSTDIR\install\Register-ConceptSphereTask.ps1" -Remove -TaskName "ConceptSphere Watchdog" -Exe "$INSTDIR\ConceptSphereWatchdog.exe"'
+  !insertmacro RunPS '-File "$INSTDIR\install\Sync-ConceptSphereTasks.ps1" -Phase Remove -InstallRoot "$INSTDIR"'
   Pop $0
-  ; Left behind by an install from before the watchdogs were merged.
-  !insertmacro RunPS '-File "$INSTDIR\install\Register-ConceptSphereTask.ps1" -Remove -TaskName "Start Menu Watchdog" -Exe "$INSTDIR\StartMenuWatchdog.exe"'
-  Pop $0
-  !insertmacro RunPS '-File "$INSTDIR\install\Register-ConceptSphereTask.ps1" -Remove -TaskName "Enhanced Start Menu" -Exe "$INSTDIR\EnhancedStartMenu.exe"'
-  Pop $0
-  !insertmacro RunPS '-File "$INSTDIR\install\Register-ConceptSphereTask.ps1" -Remove -TaskName "MiniTray" -Exe "$INSTDIR\MiniTray.exe"'
-  Pop $0
-  !insertmacro RunPS '-File "$INSTDIR\install\Register-ConceptSphereTask.ps1" -Remove -TaskName "Console Select All" -Exe "$INSTDIR\ConsoleSelectAll.exe"'
-  Pop $0
-
-  !insertmacro StopEverything
+  ${If} $0 != 0
+    SetErrorLevel 3
+    Abort "ConceptSphere tasks could not be removed. The installed files were left in place."
+  ${EndIf}
 
   Delete "$INSTDIR\MiniTray.exe"
   Delete "$INSTDIR\MiniTray.ico"
@@ -417,16 +363,20 @@ Section "Uninstall"
   Delete "$INSTDIR\ConsoleSelectAll.exe"
   Delete "$INSTDIR\DesktopFocus.exe"
   Delete "$INSTDIR\MirrorFolderSync.exe"
+  Delete "$INSTDIR\ComposerUploadSpeech.exe"
   Delete "$INSTDIR\WatchAcctonOneDriveDesktop.exe"
   Delete "$INSTDIR\nvdaControllerClient64.dll"
   Delete "$INSTDIR\install\Register-ConceptSphereTask.ps1"
   Delete "$INSTDIR\install\Remove-ConceptSphereTasks.ps1"
+  Delete "$INSTDIR\install\Sync-ConceptSphereTasks.ps1"
   RMDir  "$INSTDIR\install"
   Delete "$INSTDIR\nvda\*.nvda-addon"
   RMDir  "$INSTDIR\nvda"
   Delete "$INSTDIR\src\lib\*.ahk"
   RMDir  "$INSTDIR\src\lib"
   Delete "$INSTDIR\src\*.ahk"
+  Delete "$INSTDIR\src\ps1\WatchAcctonOneDriveDesktop.ps1"
+  RMDir  "$INSTDIR\src\ps1"
   RMDir  "$INSTDIR\src"
   Delete "$INSTDIR\uninstall.exe"
   RMDir  "$INSTDIR"
@@ -447,4 +397,6 @@ Section "Uninstall"
   ; %APPDATA%\MiniTray\MiniTray.ini is deliberately left alone -- losing the
   ; window rules would be worse than leaving a small file behind.
 SectionEnd
+
+
 

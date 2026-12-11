@@ -45,6 +45,7 @@ $knownExes = @(
     'ConceptSphereWatchdog.exe'
     'StartMenuWatchdog.exe'     # superseded by the unified watchdog
     'ConsoleSelectAll.exe'
+    'ComposerUploadSpeech.exe'
     'DesktopFocus.exe'
     'TogglePinnedOverflow.exe'
     'WindowSizer.exe'          # pre-merge name for MiniTray
@@ -58,6 +59,7 @@ $knownNames = @(
     'ConceptSphere Watchdog', 'ConceptSphereWatchdog'
     'Start Menu Watchdog', 'StartMenuWatchdog'
     'Console Select All', 'ConsoleSelectAll'
+    'Composer Upload Speech', 'ComposerUploadSpeech'
     'Desktop Focus', 'DesktopFocus'
     'Window Sizer', 'WindowSizer'
     'Toggle Pinned Overflow', 'TogglePinnedOverflow'
@@ -372,3 +374,4 @@ exit 0
 # 7dZocf1k6V8753ycCiOcqBOJgkZGZoTZnkMNUBEmhp/9I1DKydllEqQaLlUxW9Ly
 # bKD5RQ==
 # SIG # End signature block
+

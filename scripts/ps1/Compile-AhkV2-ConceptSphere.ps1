@@ -100,9 +100,12 @@ try {
     }
     if (-not $Base) { Fail 'AutoHotkey64.exe (v2 base file) not found. Pass -Base <path>.' }
 
-    $exePath = [IO.Path]::ChangeExtension($Script, '.exe')
+    $legacyExePath = [IO.Path]::ChangeExtension($Script, '.exe')
     $exeName = [IO.Path]::GetFileNameWithoutExtension($Script)
     $destExe = Join-Path $Destination "$exeName.exe"
+    $compileStage = Join-Path ([IO.Path]::GetTempPath()) ('ConceptSphere-Ahk-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $compileStage -Force | Out-Null
+    $exePath = Join-Path $compileStage "$exeName.exe"
 
     Write-Host "Script : $Script"
     Write-Host "Output : $exePath"
@@ -116,12 +119,11 @@ try {
                      Select-Object -First 1
     # ...and any task pointing at the dev exe, so stopping it is clean too.
     $devTask = Get-ScheduledTask -ErrorAction SilentlyContinue |
-               Where-Object { $_.Actions.Execute -eq $exePath } |
+               Where-Object { $_.Actions.Execute -eq $legacyExePath } |
                Select-Object -First 1
 
     # --- stop every running copy --------------------------------------------
-    # Both the dev exe (locked during compile) and the installed exe (locked
-    # during the copy) have to be released.
+    # Retire running legacy copies beside the source and unlock the installed exe.
     foreach ($t in @($installedTask, $devTask)) {
         if ($t) {
             Write-Host "Stopping task: $($t.TaskPath)$($t.TaskName)"
@@ -139,7 +141,7 @@ try {
     $outFile = [IO.Path]::GetTempFileName()
     $errFile = [IO.Path]::GetTempFileName()
 
-    $proc = Start-Process -FilePath $Ahk2Exe -Wait -PassThru `
+    $proc = Start-Process -FilePath $Ahk2Exe -WorkingDirectory (Split-Path -Parent $Script) -Wait -PassThru `
         -RedirectStandardOutput $outFile -RedirectStandardError $errFile `
         -ArgumentList @(
             '/in',   "`"$Script`"",
@@ -215,4 +217,9 @@ $restartNote
     Write-Host $_.Exception.Message -ForegroundColor Red
     Show-Result -Kind Error -Text "Compile and copy failed.`r`n`r`n$($_.Exception.Message)"
     exit 1
+} finally {
+    if ($compileStage -and (Test-Path -LiteralPath $compileStage)) {
+        Remove-Item -LiteralPath $compileStage -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
+

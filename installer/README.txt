@@ -13,9 +13,28 @@ The installer requests administrator permission and defaults to:
   Install folder: C:\Program Files\ConceptSphere Tools
   Start menu:     ConceptSphere Tools
 
-The component page lets you choose the tools, elevated logon tasks, source
-scripts, and NVDA add-on. MiniTray settings are seeded only when the user does
-not already have %APPDATA%\MiniTray\MiniTray.ini.
+The component page lets you choose the tools, optional source scripts, and
+the NVDA add-on update. Setup stops the existing ConceptSphere scheduled tasks
+before replacing program files. It then recreates the logon tasks for the
+selected resident tools and starts them immediately, with the watchdog last.
+DesktopFocus opens Explorer once and has no logon task.
+
+The OneDrive Desktop watcher requires its existing undo backup in
+%LOCALAPPDATA%\Accton-OneDrive-Desktop-undo.reg. If absent, its selected task
+is created but left disabled, and Setup reports the condition. Other selected
+tasks are started. Task lifecycle details are logged to
+%TEMP%\ConceptSphere-task-lifecycle.log.
+
+The NVDA component copies all add-on source folders bundled from
+scripts\py\nvda_addon into %APPDATA%\nvda\addons. Only the matching add-on
+folders are replaced. Other add-ons and NVDA settings are left in place.
+NVDA stays running through the final Setup page. After a successful add-on
+update, Finish restarts NVDA in the interactive Windows session and waits
+for the new NVDA process before closing Setup. No second button press is
+needed. Run Setup from that Windows account.
+
+MiniTray settings are seeded only when the user does not already have
+%APPDATA%\MiniTray\MiniTray.ini.
 
 PowerShell install command
 --------------------------
@@ -33,9 +52,12 @@ Rebuild the installer on Windows
 
      winget install --id NSIS.NSIS --exact
 
-2. Have Ahk2Exe and the AutoHotkey v2 64-bit base installed. The build
-   compiles MirrorFolder Sync into its temporary payload. Use -Ahk2Exe
-   and -AhkV2Base for nonstandard compiler or base locations.
+2. Install Ahk2Exe and the 64-bit AutoHotkey v2 base. Install PS2EXE on the
+   Windows build machine if it is not already present:
+
+     Install-Module ps2exe -Scope CurrentUser
+
+   Use -Ahk2Exe, -AhkV2Base, or -PS2ExeModule for nonstandard locations.
 
 3. Open PowerShell in this installer folder.
 
@@ -44,15 +66,19 @@ Rebuild the installer on Windows
      powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 The build script locates the project root one level above this folder. It
-reads AHK tools from scripts\ahk\v2.0, the compiled OneDrive watcher from
-scripts\ps1, and the ConceptSphereTools NVDA add-on from scripts\py\nvda_addon\ConceptSphereTools. The add-on
-preserves the nested Python package paths and excludes caches and backup
-modules. The installed add-on package still goes under the installed
-ConceptSphere Tools folder's nvda subfolder.
+compiles each top-level AHK tool and the OneDrive watcher from source into
+a temporary payload. It does not need or write executables in scripts. Setup
+installs the binaries in the program folder, and optional source copies
+under its separate src folder. Setup extracts one shared NVDA controller DLL
+into the program folder. It bundles the manifest-based add-on folders
+from scripts\py\nvda_addon.
+The build preserves their nested package paths and excludes caches, archives,
+and backup modules. It does not generate .nvda-addon installers.
 
 The build uses version.txt unless you pass -Version, and writes the compiled
 installer to Output. Pass -NvdaSource only to build from a different source
-folder.
+folder for the primary ConceptSphereTools add-on. Use -SkipAddon to omit the
+NVDA component from this build.
 
 Signing
 -------
@@ -65,6 +91,7 @@ signing certificate is installed in CurrentUser\My, rebuild and sign with:
 Verification
 ------------
 
-See SHA256SUMS.txt for the SHA-256 hashes of the compiled installer and NVDA
-add-on.
+See SHA256SUMS.txt for the SHA-256 hash of the compiled installer.
+
+
 

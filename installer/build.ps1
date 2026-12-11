@@ -4,8 +4,8 @@
 
 .DESCRIPTION
     Reads the release version from version.txt beside this script, stages the
-    current AHK executables and sources, builds all NVDA add-ons into
-    installer\NVDA-Addons, compiles the versioned installer, and optionally
+    AHK v2 tools and the OneDrive watcher from source into a temporary payload,
+    stages the NVDA add-ons, compiles the versioned installer, and optionally
     Authenticode-signs it before regenerating installer\SHA256SUMS.txt.
 
 .EXAMPLE
@@ -30,7 +30,8 @@ param(
     [string]$TimestampServer = 'http://timestamp.digicert.com',
     [string]$MakeNsis,
     [string]$Ahk2Exe,
-    [string]$AhkV2Base
+    [string]$AhkV2Base,
+    [string]$PS2ExeModule
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,14 +40,14 @@ $InstallerRoot = $PSScriptRoot
 $ProjectRoot = Split-Path -Parent $InstallerRoot
 if (-not $Source) { $Source = Join-Path $ProjectRoot 'scripts\ahk\v2.0' }
 if (-not $PowerShellSource) { $PowerShellSource = Join-Path $ProjectRoot 'scripts\ps1' }
-if (-not $NvdaSource) { $NvdaSource = Join-Path $ProjectRoot 'scripts\py\nvda_addon\ConceptSphereTools' }
+if (-not $NvdaSource) { $NvdaSource = Join-Path $ProjectRoot 'scripts\py\nvda_addon\ConceptSphere' }
 $Source = (Resolve-Path -LiteralPath $Source).Path
 $Payload = Join-Path $StageDir 'payload'
 $OutputDir = Join-Path $InstallerRoot 'Output'
 $Nsi = Join-Path $InstallerRoot 'ConceptSphereTools.nsi'
 $ControllerClient = Join-Path $InstallerRoot 'nvdaControllerClient64.dll'
+$ToolsTaskHelper = Join-Path $InstallerRoot 'install\Sync-ConceptSphereTasks.ps1'
 $AddonSourceRoot = Join-Path $ProjectRoot 'scripts\py\nvda_addon'
-$AddonOutput = Join-Path $InstallerRoot 'NVDA-Addons'
 . (Join-Path $InstallerRoot 'Build-NvdaAddons.ps1')
 $VersionFile = Join-Path $InstallerRoot 'version.txt'
 
@@ -57,7 +58,7 @@ function Require-Path {
     }
 }
 
-function Find-MirrorFolderBuildTool {
+function Find-AhkV2BuildTool {
     param([string]$Override, [string]$Program, [string[]]$RelativePaths, [string]$Option)
 
     if ($Override) {
@@ -79,25 +80,35 @@ function Find-MirrorFolderBuildTool {
     throw "Could not find $Program. Install the AutoHotkey v2 64-bit compiler tools or pass $Option with the full path."
 }
 
-function Build-MirrorFolderSync {
-    param([string]$ScriptPath, [string]$OutputPath, [string]$Compiler, [string]$Base)
+function Build-ConceptAhkTool {
+    param([string]$Name, [string]$ScriptPath, [string]$OutputPath, [string]$Compiler, [string]$Base)
 
-    Write-Host 'Compiling MirrorFolder Sync for this installer...'
+    Write-Host "Compiling $Name for this installer..."
     $Arguments = @(
         '/in',   ('"{0}"' -f $ScriptPath),
         '/out',  ('"{0}"' -f $OutputPath),
         '/base', ('"{0}"' -f $Base),
         '/silent'
     )
-    $Result = Start-Process -FilePath $Compiler -ArgumentList $Arguments -Wait -PassThru
+    $Result = Start-Process -FilePath $Compiler -WorkingDirectory (Split-Path -Parent $ScriptPath) -ArgumentList $Arguments -Wait -PassThru
     if ($Result.ExitCode -ne 0) {
-        throw "MirrorFolder Sync compilation failed with exit code $($Result.ExitCode)."
+        throw "$Name compilation failed with exit code $($Result.ExitCode)."
     }
-    if (-not (Test-Path -LiteralPath $OutputPath -PathType Leaf)) {
-        throw 'The MirrorFolder Sync compiler did not create an executable.'
+    Assert-WindowsExecutable -Name $Name -Path $OutputPath
+}
+
+function Assert-WindowsExecutable {
+    param([string]$Name, [string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "The compiler did not create $Name at $Path."
     }
-    if ((Get-Item -LiteralPath $OutputPath).Length -eq 0) {
-        throw 'The MirrorFolder Sync compiler created an empty executable.'
+    $Stream = [IO.File]::OpenRead($Path)
+    try {
+        if ($Stream.Length -lt 64 -or $Stream.ReadByte() -ne 77 -or $Stream.ReadByte() -ne 90) {
+            throw "Compiler output for $Name is not a Windows executable: $Path"
+        }
+    } finally {
+        $Stream.Dispose()
     }
 }
 
@@ -144,7 +155,6 @@ if ($VersionParts | Where-Object { $_ -gt 65535 }) {
 }
 $PaddedVersionParts = @($VersionParts + @(0, 0, 0, 0))
 $Version4 = $PaddedVersionParts[0..3] -join '.'
-$AddonName = "ConceptSphereTools-$Version.nvda-addon"
 
 if (-not $MakeNsis) {
     $Candidates = @(${env:ProgramFiles(x86)}, $env:ProgramFiles) |
@@ -167,48 +177,73 @@ Require-Path (Join-Path $InstallerRoot 'ConceptSphere.ico') 'installer icon'
 Require-Path (Join-Path $InstallerRoot 'install\Register-ConceptSphereTask.ps1') 'scheduled-task helper'
 Require-Path (Join-Path $InstallerRoot 'install\Remove-ConceptSphereTasks.ps1') 'scheduled-task cleanup helper'
 
-$PayloadFiles = @(
-    'MiniTray.exe',
-    'EnhancedStartMenu.exe',
-    'ConceptSphereWatchdog.exe',
-    'ConsoleSelectAll.exe',
-    'DesktopFocus.exe',
-    'MiniTray.ico',
-    'MiniTray.ini'
-)
-foreach ($Name in $PayloadFiles) {
-    Require-Path (Join-Path $Source $Name) 'payload file'
-}
+Require-Path $ToolsTaskHelper 'ConceptSphere task lifecycle helper'
 Require-Path $ControllerClient 'NVDA controller client in installer'
-Require-Path $AddonSourceRoot 'NVDA add-on source directory'
+if (-not $SkipAddon) {
+    Require-Path $AddonSourceRoot 'NVDA add-on source directory'
+    Require-Path (Join-Path $InstallerRoot 'install\Update-ConceptSphereNvdaAddons.ps1') 'NVDA update helper'
+}
 Require-Path (Join-Path $Source 'lib') 'AHK library folder'
-$WatcherExe = Join-Path $PowerShellSource 'WatchAcctonOneDriveDesktop.exe'
-Require-Path $WatcherExe 'compiled OneDrive watcher'
 
-$MirrorFolderSource = Join-Path $Source 'MirrorFolderSync.ahk'
-Require-Path $MirrorFolderSource 'MirrorFolder Sync source'
+$Resources = @('MiniTray.ico', 'MiniTray.ini')
+foreach ($Name in $Resources) {
+    Require-Path (Join-Path $Source $Name) 'tool resource'
+}
+$WatcherSource = Join-Path $PowerShellSource 'WatchAcctonOneDriveDesktop.ps1'
+$WatcherName = 'WatchAcctonOneDriveDesktop.exe'
+Require-Path $WatcherSource 'OneDrive watcher source'
+
+# Compile only top-level AutoHotkey tools, never include-only files under lib.
+$AhkScripts = @(Get-ChildItem -LiteralPath $Source -Filter '*.ahk' -File | Sort-Object Name)
+$NsiSource = [IO.File]::ReadAllText($Nsi)
+$InstalledBinaries = @([regex]::Matches($NsiSource,
+    '(?im)^\s*File\s+"\$\{PAYLOAD\}\\([^"\\]+\.exe)"') |
+    ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+$BuiltBinaries = @($AhkScripts | ForEach-Object { $_.BaseName + '.exe' }) + @($WatcherName)
+$MissingSources = @($InstalledBinaries | Where-Object { $_ -notin $BuiltBinaries })
+$MissingComponents = @($BuiltBinaries | Where-Object { $_ -notin $InstalledBinaries })
+if ($MissingSources.Count -or $MissingComponents.Count) {
+    throw "Tool inventory differs from the installer. Missing source: $($MissingSources -join ', '). Missing installer component: $($MissingComponents -join ', ')."
+}
+
 $Ahk2ExePaths = @('AutoHotkey\Compiler\Ahk2Exe.exe', 'AutoHotkey\v2\Compiler\Ahk2Exe.exe')
-$MirrorFolderCompiler = Find-MirrorFolderBuildTool -Override $Ahk2Exe -Program 'Ahk2Exe.exe' -RelativePaths $Ahk2ExePaths -Option '-Ahk2Exe'
-$MirrorFolderBase = Find-MirrorFolderBuildTool -Override $AhkV2Base -Program 'AutoHotkey64.exe' -RelativePaths 'AutoHotkey\v2\AutoHotkey64.exe' -Option '-AhkV2Base'
+$AhkCompiler = Find-AhkV2BuildTool -Override $Ahk2Exe -Program 'Ahk2Exe.exe' -RelativePaths $Ahk2ExePaths -Option '-Ahk2Exe'
+$AhkBase = Find-AhkV2BuildTool -Override $AhkV2Base -Program 'AutoHotkey64.exe' -RelativePaths 'AutoHotkey\v2\AutoHotkey64.exe' -Option '-AhkV2Base'
+if ($PS2ExeModule) {
+    Import-Module -Name $PS2ExeModule -ErrorAction Stop
+} elseif (-not (Get-Command Invoke-PS2EXE -ErrorAction SilentlyContinue)) {
+    try { Import-Module -Name ps2exe -ErrorAction Stop }
+    catch { throw 'The PS2EXE module is required on the Windows build machine. Install-Module ps2exe -Scope CurrentUser, or pass -PS2ExeModule.' }
+}
+if (-not (Get-Command Invoke-PS2EXE -ErrorAction SilentlyContinue)) {
+    throw 'The selected PS2EXE module does not provide Invoke-PS2EXE.'
+}
 
+# Always build a fresh payload. Never write a generated executable beside its source.
 if (Test-Path -LiteralPath $Payload) {
     Remove-Item -LiteralPath $Payload -Recurse -Force
 }
-New-Item -ItemType Directory -Path $Payload, (Join-Path $Payload 'lib'), (Join-Path $Payload 'nvda') -Force | Out-Null
+New-Item -ItemType Directory -Path $Payload, (Join-Path $Payload 'lib'), (Join-Path $Payload 'ps1') -Force | Out-Null
 
-foreach ($Name in $PayloadFiles) {
-    Copy-Item -LiteralPath (Join-Path $Source $Name) -Destination $Payload
-}
+foreach ($Name in $Resources) { Copy-Item -LiteralPath (Join-Path $Source $Name) -Destination $Payload }
 Copy-Item -LiteralPath $ControllerClient -Destination $Payload
-$MirrorFolderTarget = Join-Path $Payload 'MirrorFolderSync.exe'
-Build-MirrorFolderSync -ScriptPath $MirrorFolderSource -OutputPath $MirrorFolderTarget -Compiler $MirrorFolderCompiler -Base $MirrorFolderBase
-Copy-Item -LiteralPath $WatcherExe -Destination $Payload
-Get-ChildItem -LiteralPath $Source -Filter '*.ahk' -File | Copy-Item -Destination $Payload
+foreach ($ScriptFile in $AhkScripts) {
+    $Target = Join-Path $Payload ($ScriptFile.BaseName + '.exe')
+    Build-ConceptAhkTool -Name $ScriptFile.BaseName -ScriptPath $ScriptFile.FullName -OutputPath $Target -Compiler $AhkCompiler -Base $AhkBase
+}
+$WatcherTarget = Join-Path $Payload $WatcherName
+Write-Host 'Compiling Watch Accton OneDrive Desktop for this installer...'
+# The watch task is noninteractive; PS2EXE must not turn its output into dialogs.
+Invoke-PS2EXE -inputFile $WatcherSource -outputFile $WatcherTarget -x64 -noConsole -noOutput -noError
+Assert-WindowsExecutable -Name $WatcherName -Path $WatcherTarget
+
+$AhkScripts | Copy-Item -Destination $Payload
+Copy-Item -LiteralPath $WatcherSource -Destination (Join-Path $Payload 'ps1')
 Get-ChildItem -LiteralPath (Join-Path $Source 'lib') -Filter '*.ahk' -File | Copy-Item -Destination (Join-Path $Payload 'lib')
 
-$Packages = @(New-ConceptNvdaPackages -AddonRoot $AddonSourceRoot -PrimarySource $NvdaSource -SetupVersion $Version -Destination $AddonOutput -SkipAddon:$SkipAddon)
-foreach ($Package in $Packages) {
-    Copy-Item -LiteralPath $Package -Destination (Join-Path $Payload 'nvda')
+$NvdaIds = @()
+if (-not $SkipAddon) {
+    $NvdaIds = @(New-ConceptNvdaAddonFolders -AddonRoot $AddonSourceRoot -PrimarySource $NvdaSource -SetupVersion $Version -Destination (Join-Path $Payload 'nvda-addons'))
 }
 
 if ($Payload -match '\s') {
@@ -222,58 +257,52 @@ $NsiText = Replace-ExactlyOne `
     -Pattern '(?m)^[ \t]*!define[ \t]+APPVERSION[ \t]+"[^"]*"[ \t]*$' `
     -Replacement "!define APPVERSION `"$Version`"" `
     -Description 'APPVERSION definition'
-$NsiText = Replace-ExactlyOne `
-    -Text $NsiText `
-    -Pattern '(?m)^[ \t]*!define[ \t]+ADDONFILE[ \t]+"[^"]*"[ \t]*$' `
-    -Replacement "!define ADDONFILE `"$AddonName`"" `
-    -Description 'ADDONFILE definition'
 $NsiText = Set-NsiProductVersion -Text $NsiText -FourPartVersion $Version4
-$GeneratedNsi = Join-Path $InstallerRoot ('.ConceptSphereTools.{0}.generated.nsi' -f [guid]::NewGuid().ToString('N'))
-[System.IO.File]::WriteAllText(
-    $GeneratedNsi,
-    $NsiText,
-    [System.Text.UTF8Encoding]::new($false)
-)
+$BuildId = [guid]::NewGuid().ToString('N')
+$GeneratedNsi = Join-Path $InstallerRoot ('.ConceptSphereTools.{0}.generated.nsi' -f $BuildId)
+$Installer = Join-Path $OutputDir "ConceptSphere-Tools-Setup-$Version.exe"
+$TemporaryName = ".ConceptSphere-Tools-Setup-$BuildId.tmp.exe"
+$TemporaryInstaller = Join-Path $OutputDir $TemporaryName
+$NsiText = Replace-ExactlyOne -Text $NsiText -Pattern '(?im)^[ \t]*OutFile[ \t]+[^\r\n]+$' `
+    -Replacement ('OutFile "Output\{0}"' -f $TemporaryName) -Description 'OutFile definition'
 
 try {
+    [IO.File]::WriteAllText($GeneratedNsi, $NsiText, [Text.UTF8Encoding]::new($false))
     Push-Location $InstallerRoot
     try {
-        & $MakeNsis "/DPAYLOAD=$Payload" $GeneratedNsi
-        if ($LASTEXITCODE -ne 0) {
-            throw "makensis failed with exit code $LASTEXITCODE"
-        }
-    }
-    finally {
-        Pop-Location
-    }
-}
-finally {
-    if (Test-Path -LiteralPath $GeneratedNsi) {
-        Remove-Item -LiteralPath $GeneratedNsi -Force
-    }
-}
+        $NsisArgs = @("/DPAYLOAD=$Payload")
+        if ($SkipAddon) { $NsisArgs += '/DNO_NVDA_ADDONS' }
+        & $MakeNsis @NsisArgs $GeneratedNsi
+        if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
+    } finally { Pop-Location }
 
-$Installer = Join-Path $OutputDir "ConceptSphere-Tools-Setup-$Version.exe"
-Require-Path $Installer 'compiled installer'
-
-if ($Sign) {
-    $Certificate = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
-        Where-Object { $_.Subject -eq $CertSubject } |
-        Select-Object -First 1
-    if (-not $Certificate) {
-        throw "No code-signing certificate matching $CertSubject was found."
+    Assert-WindowsExecutable -Name 'ConceptSphere Tools installer' -Path $TemporaryInstaller
+    if ($Sign) {
+        $Certificate = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
+            Where-Object { $_.Subject -eq $CertSubject } | Select-Object -First 1
+        if (-not $Certificate) { throw "No code-signing certificate matching $CertSubject was found." }
+        $Signature = Set-AuthenticodeSignature -FilePath $TemporaryInstaller -Certificate $Certificate `
+            -HashAlgorithm SHA256 -TimestampServer $TimestampServer
+        if ($Signature.Status -ne 'Valid') { throw "Signing failed: $($Signature.StatusMessage)" }
     }
-    $Signature = Set-AuthenticodeSignature -FilePath $Installer -Certificate $Certificate `
-        -HashAlgorithm SHA256 -TimestampServer $TimestampServer
-    if ($Signature.Status -ne 'Valid') {
-        throw "Signing failed: $($Signature.StatusMessage)"
+
+    if (Test-Path -LiteralPath $Installer -PathType Leaf) {
+        $PreviousInstaller = Join-Path $OutputDir ("ConceptSphere-Tools-Setup-$Version.previous-" + $BuildId.Substring(0,8) + '.exe')
+        [IO.File]::Replace($TemporaryInstaller, $Installer, $PreviousInstaller)
+        Write-Host "Previous setup saved as $PreviousInstaller"
+    } else {
+        [IO.File]::Move($TemporaryInstaller, $Installer)
+    }
+} finally {
+    foreach ($Temporary in @($GeneratedNsi, $TemporaryInstaller)) {
+        if (Test-Path -LiteralPath $Temporary -PathType Leaf) { Remove-Item -LiteralPath $Temporary -Force }
     }
 }
 
 $Hash = Get-FileHash -LiteralPath $Installer -Algorithm SHA256
 $ChecksumPath = Join-Path $InstallerRoot 'SHA256SUMS.txt'
 $ChecksumTemp = Join-Path $InstallerRoot ('.SHA256SUMS-' + [Guid]::NewGuid().ToString('N') + '.tmp')
-$Checksums = foreach ($ReleaseFile in @($Installer) + $Packages) {
+$Checksums = foreach ($ReleaseFile in @($Installer)) {
     $EntryHash = Get-FileHash -LiteralPath $ReleaseFile -Algorithm SHA256
     $Relative = $ReleaseFile.Substring($InstallerRoot.TrimEnd('\').Length + 1).Replace('\', '/')
     "$($EntryHash.Hash.ToLowerInvariant())  $Relative"
@@ -286,7 +315,9 @@ try {
 }
 Write-Host "Version: $Version"
 Write-Host "Built: $Installer"
-Write-Host "Packaged $($Packages.Count) NVDA add-ons in $AddonOutput"
+Write-Host "Bundled $($NvdaIds.Count) plain NVDA add-on folders for direct installation."
 Write-Host "SHA256: $($Hash.Hash)"
 Write-Host "Checksums: $ChecksumPath"
+
+
 
